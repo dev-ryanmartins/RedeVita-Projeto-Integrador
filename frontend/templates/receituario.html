@@ -101,8 +101,17 @@
                         <span class="receita-numero">
                             <i class="fas fa-hashtag"></i> Ordem #{{ r.id }}
                         </span>
-                        <span style="color: var(--text-muted); font-size:0.8rem;">
-                            {{ r.data_emissao.strftime('%d/%m/%Y %H:%M') }}
+                        <span style="display:flex; align-items:center; gap:8px;">
+                            {% if r.status == 'pendente' %}
+                                <span class="status-pill-corporate yellow"><i class="fas fa-clock"></i> Pendente</span>
+                            {% elif r.status == 'dispensada' %}
+                                <span class="status-pill-corporate green"><i class="fas fa-check-circle"></i> Dispensada</span>
+                            {% else %}
+                                <span class="status-pill-corporate gray">{{ r.status }}</span>
+                            {% endif %}
+                            <span style="color: var(--text-muted); font-size:0.8rem;">
+                                {{ r.data_emissao.strftime('%d/%m/%Y %H:%M') }}
+                            </span>
                         </span>
                     </div>
                     <div class="receita-body">
@@ -129,7 +138,24 @@
                             <span>{{ r.observacoes }}</span>
                         </div>
                         {% endif %}
+                        {% if r.status == 'dispensada' and r.dispensada_em %}
+                        <div style="margin-top:6px; font-size:0.75rem; color:var(--text-muted); display:flex; align-items:center; gap:5px;">
+                            <i class="fas fa-check-circle" style="color:var(--success);"></i>
+                            Dispensada em {{ r.dispensada_em.strftime('%d/%m/%Y às %H:%M') }}
+                            {% if r.dispensada_por %} por <strong style="margin-left:3px;">{{ r.dispensada_por.nome }}</strong>{% endif %}
+                        </div>
+                        {% endif %}
                     </div>
+                    {% if r.status == 'pendente' and pode_dispensar %}
+                    <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border); display:flex; justify-content:flex-end;">
+                        <form action="{{ url_for('pacientes.dar_baixa_receita', rid=r.id) }}" method="POST" class="inline-form">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn-primary" style="padding:8px 16px; font-size:0.85rem;">
+                                <i class="fas fa-check-double"></i> Validar e Dispensar
+                            </button>
+                        </form>
+                    </div>
+                    {% endif %}
                 </div>
                 {% endfor %}
             </div>

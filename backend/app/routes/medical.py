@@ -1,12 +1,12 @@
 from flask import Blueprint, render_template, request, redirect, url_for, flash
-from flask_login import login_required
+from flask_login import login_required, current_user
 from sqlalchemy.orm import joinedload
 from app.models.receita import Receita
 from app.models.paciente import Paciente
 from app.models.medico import Medico
 from app.models.medicamento import Medicamento
 from app.database import db
-from app.core.decorators import cargo_required
+from app.core.decorators import cargo_required, cargo_permitido
 from app.utils.log_helper import registrar_log
 
 medical_bp = Blueprint("medical", __name__, url_prefix="/medical")
@@ -21,7 +21,7 @@ TIPOS_RECEITA = [
 
 @medical_bp.route("/prescriptions")
 @login_required
-@cargo_required("Admin", "Médico")
+@cargo_required("Admin", "Médico", "Farmacêutico")
 def prescriptions():
     receitas = (
         Receita.query.options(
@@ -46,6 +46,8 @@ def prescriptions():
         tipos_receita=TIPOS_RECEITA,
         total_pendentes=total_pendentes,
         total_controladas=total_controladas,
+        pode_prescrever=cargo_permitido(current_user.cargo, ("Admin", "Médico")),
+        pode_dispensar=cargo_permitido(current_user.cargo, ("Admin", "Farmacêutico")),
     )
 
 

@@ -86,7 +86,7 @@
             <p class="page-subtitle">Emita e acompanhe receitas médicas. Medicamentos controlados (Portaria 344) exigem tipo especial.</p>
         </div>
         <span style="color:var(--text-muted); font-size:0.82rem; align-self:center;">
-            <i class="fas fa-user-md"></i> Área restrita: Admin · Médico
+            <i class="fas fa-user-md"></i> Área restrita: Admin · Médico · Farmacêutico
         </span>
     </div>
 
@@ -133,6 +133,7 @@
     <div class="dashboard-grid presc-grid" style="display:flex; gap:20px; align-items:flex-start;">
 
         <!-- Formulário -->
+        {% if pode_prescrever %}
         <div class="quick-actions presc-form-col" style="min-width:280px; max-width:340px; flex-shrink:0;">
             <h3><i class="fas fa-file-medical"></i> Nova Prescrição</h3>
             <form action="{{ url_for('medical.nova_prescricao') }}" method="POST" style="margin-top:16px;">
@@ -239,6 +240,15 @@
                 </button>
             </form>
         </div>
+        {% else %}
+        <div class="quick-actions presc-form-col" style="min-width:280px; max-width:340px; flex-shrink:0;">
+            <h3><i class="fas fa-info-circle"></i> Prescrições</h3>
+            <p style="color:var(--text-muted); font-size:0.85rem; margin-top:12px;">
+                <i class="fas fa-user-md"></i> Somente <strong>Médicos</strong> e <strong>Admin</strong> podem emitir novas prescrições.
+                Farmacêuticos podem validar e dispensar receitas pendentes ao lado.
+            </p>
+        </div>
+        {% endif %}
 
         <!-- Lista de Receitas -->
         <div style="flex:1; min-width:0;">
@@ -321,6 +331,16 @@
                         </div>
                         {% endif %}
                     </div>
+                    {% if r.status == 'pendente' and pode_dispensar %}
+                    <div style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border); display:flex; justify-content:flex-end;">
+                        <form action="{{ url_for('pacientes.dar_baixa_receita', rid=r.id) }}" method="POST" class="inline-form">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn-primary" style="padding:7px 14px; font-size:0.82rem;">
+                                <i class="fas fa-check-double"></i> Validar e Dispensar
+                            </button>
+                        </form>
+                    </div>
+                    {% endif %}
                 </div>
                 {% endfor %}
             </div>

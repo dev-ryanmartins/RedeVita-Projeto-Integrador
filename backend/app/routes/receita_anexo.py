@@ -5,6 +5,7 @@ from app.models.reserva_oferta import ReservaOferta, StatusReserva
 from app.database import db
 from app.utils.private_storage import get_private_storage_service
 from app.utils.log_helper import registrar_log
+from app.core.decorators import cargo_permitido
 
 receita_anexo_bp = Blueprint("receita_anexo", __name__, url_prefix="/receita-anexo")
 
@@ -20,6 +21,13 @@ def upload_receita(reserva_id):
     reserva = db.session.get(ReservaOferta, reserva_id)
     if not reserva:
         abort(404, "Reserva não encontrada")
+
+    # Apenas Farmacêutico/Admin da farmácia de origem pode enviar a receita
+    if not cargo_permitido(current_user.cargo, ("Admin", "Farmacêutico")) or (
+        not cargo_permitido(current_user.cargo, ("Admin",))
+        and current_user.farmacia_id != reserva.oferta.farmacia_id
+    ):
+        abort(403, "Você não tem permissão para enviar receita desta reserva")
 
     # Verifica se a reserva está em status RESERVADA
     if reserva.status != StatusReserva.RESERVADA.value:
@@ -94,7 +102,9 @@ def download_receita(anexo_id):
         abort(404, "Anexo não encontrado")
 
     # Verifica autorização: usuário vinculado à farmácia de origem da reserva
-    if not current_user.is_admin and current_user.farmacia_id != anexo.reserva.oferta.farmacia_id:
+    if not cargo_permitido(current_user.cargo, ("Admin",)) and (
+        current_user.farmacia_id != anexo.reserva.oferta.farmacia_id
+    ):
         abort(403, "Você não tem permissão para acessar este anexo")
 
     # Usa o serviço de armazenamento privado
@@ -132,7 +142,9 @@ def status_receita(reserva_id):
         abort(404, "Reserva não encontrada")
 
     # Verifica autorização: usuário vinculado à farmácia de origem da reserva
-    if not current_user.is_admin and current_user.farmacia_id != reserva.oferta.farmacia_id:
+    if not cargo_permitido(current_user.cargo, ("Admin",)) and (
+        current_user.farmacia_id != reserva.oferta.farmacia_id
+    ):
         abort(403, "Você não tem permissão para acessar esta reserva")
 
     # Verifica se medicamento é controlado

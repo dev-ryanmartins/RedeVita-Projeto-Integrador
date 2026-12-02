@@ -22,6 +22,7 @@ from app.core.decorators import (
     medico_required,
     farmaceutico_required,
     cargo_required,
+    cargo_permitido,
     equipe_clinica_required,
 )
 from app.utils.log_helper import registrar_log
@@ -303,6 +304,7 @@ def receituario():
         total_pendentes=total_pendentes,
         total_dispensadas=total_dispensadas,
         total_controladas=total_controladas,
+        pode_dispensar=cargo_permitido(current_user.cargo, ("Admin", "Farmacêutico")),
     )
 
 

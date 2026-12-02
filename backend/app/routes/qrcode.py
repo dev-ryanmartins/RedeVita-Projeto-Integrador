@@ -13,7 +13,7 @@ from flask_login import login_required, current_user
 
 from app.models.receita import Receita
 from app.database import db
-from app.core.decorators import farmaceutico_required
+from app.core.decorators import farmaceutico_required, cargo_permitido
 from app.extensions import limiter
 from app.services.qr_nonce_service import QRNonceService
 
@@ -84,7 +84,7 @@ def generate_prescription_qrcode(receita_id):
 
         # Verifica permissão
         if not (
-            current_user.cargo in ["Admin", "Farmacêutico", "Médico"]
+            cargo_permitido(current_user.cargo, ("Admin", "Farmacêutico", "Médico"))
             or (
                 receita.paciente
                 and hasattr(receita.paciente, "usuario_id")

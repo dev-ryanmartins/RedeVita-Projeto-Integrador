@@ -8,6 +8,7 @@ from app.database import db
 from app.utils.log_helper import registrar_log
 from app.utils.sanitize import limpar
 from app.models.movimento_estoque import MovimentoEstoque
+from app.core.decorators import cargo_permitido
 
 aprovacao_farmaceutica_bp = Blueprint("aprovacao_farmaceutica", __name__, url_prefix="/aprovacao")
 
@@ -21,13 +22,15 @@ def aprovar_reserva(rid):
         flash("Reserva não encontrada.", "danger")
         return redirect(url_for("reserva_oferta.listar_reservas"))
 
-    # Verifica se o usuário é farmacêutico
-    if current_user.cargo != "Farmacêutico":
-        flash("Apenas farmacêuticos podem aprovar reservas.", "danger")
+    # Verifica se o usuário é farmacêutico ou admin (cargo normalizado)
+    if not cargo_permitido(current_user.cargo, ("Admin", "Farmacêutico")):
+        flash("Apenas farmacêuticos ou administradores podem aprovar reservas.", "danger")
         return redirect(url_for("reserva_oferta.listar_reservas"))
 
-    # Verifica se o usuário está vinculado à farmácia de origem
-    if current_user.farmacia_id != reserva.oferta.farmacia_id:
+    # Verifica se o usuário está vinculado à farmácia de origem (Admin tem acesso irrestrito)
+    if not cargo_permitido(current_user.cargo, ("Admin",)) and (
+        current_user.farmacia_id != reserva.oferta.farmacia_id
+    ):
         flash("Você não tem permissão para aprovar reservas desta farmácia.", "danger")
         return redirect(url_for("reserva_oferta.listar_reservas"))
 
@@ -97,13 +100,15 @@ def rejeitar_reserva(rid):
         flash("Reserva não encontrada.", "danger")
         return redirect(url_for("reserva_oferta.listar_reservas"))
 
-    # Verifica se o usuário é farmacêutico
-    if current_user.cargo != "Farmacêutico":
-        flash("Apenas farmacêuticos podem rejeitar reservas.", "danger")
+    # Verifica se o usuário é farmacêutico ou admin (cargo normalizado)
+    if not cargo_permitido(current_user.cargo, ("Admin", "Farmacêutico")):
+        flash("Apenas farmacêuticos ou administradores podem rejeitar reservas.", "danger")
         return redirect(url_for("reserva_oferta.listar_reservas"))
 
-    # Verifica se o usuário está vinculado à farmácia de origem
-    if current_user.farmacia_id != reserva.oferta.farmacia_id:
+    # Verifica se o usuário está vinculado à farmácia de origem (Admin tem acesso irrestrito)
+    if not cargo_permitido(current_user.cargo, ("Admin",)) and (
+        current_user.farmacia_id != reserva.oferta.farmacia_id
+    ):
         flash("Você não tem permissão para rejeitar reservas desta farmácia.", "danger")
         return redirect(url_for("reserva_oferta.listar_reservas"))
 

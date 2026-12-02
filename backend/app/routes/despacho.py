@@ -5,6 +5,7 @@ from app.models.movimento_estoque import MovimentoEstoque
 from app.database import db
 from app.utils.log_helper import registrar_log
 from app.utils.medication_validation import atomic_reduce_stock_quantity
+from app.core.decorators import cargo_permitido
 
 despacho_bp = Blueprint("despacho", __name__, url_prefix="/despacho")
 
@@ -21,6 +22,13 @@ def realizar_despacho(rid):
     # Verifica se a reserva está em status CONFIRMADA
     if reserva.status != StatusReserva.CONFIRMADA.value:
         flash("Esta reserva não pode ser despachada no status atual.", "danger")
+        return redirect(url_for("reserva_oferta.listar_reservas"))
+
+    # Verifica se o usuário está vinculado à farmácia doadora ou é admin
+    if not cargo_permitido(current_user.cargo, ("Admin",)) and (
+        current_user.farmacia_id != reserva.oferta.farmacia_id
+    ):
+        flash("Você não tem permissão para despachar esta reserva.", "danger")
         return redirect(url_for("reserva_oferta.listar_reservas"))
 
     # Gera operacao_id para idempotência

@@ -5,7 +5,7 @@ from app.models.reserva_oferta import ReservaOferta, StatusReserva
 from app.models.oferta_medicamento import OfertaMedicamento, StatusOferta
 from app.models.instituicao import Instituicao
 from app.database import db
-from app.core.decorators import admin_required
+from app.core.decorators import admin_required, cargo_required, cargo_permitido
 from app.utils.log_helper import registrar_log
 from app.utils.sanitize import limpar
 from app.models.movimento_estoque import MovimentoEstoque
@@ -15,7 +15,7 @@ reserva_oferta_bp = Blueprint("reserva_oferta", __name__, url_prefix="/reservas"
 
 @reserva_oferta_bp.route("/")
 @login_required
-@admin_required
+@cargo_required("Admin", "Operador", "Farmacêutico", "Médico")
 def listar_reservas():
     """Lista todas as reservas de ofertas."""
     # joinedload evita N+1 ao exibir oferta/medicamento e instituição de cada reserva.
@@ -33,7 +33,16 @@ def listar_reservas():
         .all()
     )
     instituicoes = Instituicao.query.filter(Instituicao.ativo == True).all()
-    return render_template("reservas_ofertas.html", reservas=reservas, ofertas=ofertas, instituicoes=instituicoes)
+    is_admin_user = cargo_permitido(current_user.cargo, ("Admin",))
+    pode_aprovar = cargo_permitido(current_user.cargo, ("Admin", "Farmacêutico"))
+    return render_template(
+        "reservas_ofertas.html",
+        reservas=reservas,
+        ofertas=ofertas,
+        instituicoes=instituicoes,
+        is_admin_user=is_admin_user,
+        pode_aprovar=pode_aprovar,
+    )
 
 
 @reserva_oferta_bp.route("/criar", methods=["POST"])
@@ -68,7 +77,7 @@ def criar_reserva():
         return redirect(url_for("reserva_oferta.listar_reservas"))
 
     # Verifica se o usuário está vinculado à instituição receptora ou é admin
-    if not current_user.is_admin and current_user.instituicao_id != instituicao_id:
+    if not cargo_permitido(current_user.cargo, ("Admin",)) and current_user.instituicao_id != instituicao_id:
         flash("Você não tem permissão para criar reserva para esta instituição.", "danger")
         return redirect(url_for("reserva_oferta.listar_reservas"))
 
@@ -129,7 +138,7 @@ def confirmar_reserva(rid):
         return redirect(url_for("reserva_oferta.listar_reservas"))
 
     # Verifica se o usuário está vinculado à farmácia doadora ou é admin
-    if not current_user.is_admin and current_user.farmacia_id != reserva.oferta.farmacia_id:
+    if not cargo_permitido(current_user.cargo, ("Admin",)) and current_user.farmacia_id != reserva.oferta.farmacia_id:
         flash("Você não tem permissão para confirmar esta reserva.", "danger")
         return redirect(url_for("reserva_oferta.listar_reservas"))
 
@@ -169,7 +178,7 @@ def rejeitar_reserva(rid):
         return redirect(url_for("reserva_oferta.listar_reservas"))
 
     # Verifica se o usuário está vinculado à farmácia doadora ou é admin
-    if not current_user.is_admin and current_user.farmacia_id != reserva.oferta.farmacia_id:
+    if not cargo_permitido(current_user.cargo, ("Admin",)) and current_user.farmacia_id != reserva.oferta.farmacia_id:
         flash("Você não tem permissão para rejeitar esta reserva.", "danger")
         return redirect(url_for("reserva_oferta.listar_reservas"))
 

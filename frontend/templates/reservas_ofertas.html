@@ -110,6 +110,14 @@
                                     <span class="status-pill-corporate blue">
                                         <i class="fas fa-check"></i> Confirmada
                                     </span>
+                                {% elif r.status == 'aprovada' %}
+                                    <span class="status-pill-corporate blue">
+                                        <i class="fas fa-user-check"></i> Aprovada
+                                    </span>
+                                {% elif r.status == 'despachada' %}
+                                    <span class="status-pill-corporate green">
+                                        <i class="fas fa-truck"></i> Despachada
+                                    </span>
                                 {% elif r.status == 'cancelada' %}
                                     <span class="status-pill-corporate red">
                                         <i class="fas fa-times-circle"></i> Cancelada
@@ -126,34 +134,74 @@
                             </td>
                             <td>{{ r.criado_em.strftime('%d/%m/%Y %H:%M') if r.criado_em else 'N/A' }}</td>
                             <td style="text-align:center;">
-                                {% if r.status == 'reservada' %}
+                                {% set vinculada_farmacia = r.oferta and (is_admin_user or current_user.farmacia_id == r.oferta.farmacia_id) %}
+                                {% set pode_gerenciar = pode_aprovar and vinculada_farmacia %}
                                 <div class="action-buttons-inline" style="justify-content:center;">
-                                    <form action="{{ url_for('reserva_oferta.confirmar_reserva', rid=r.id) }}" method="POST" class="inline-form">
-                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                        <button type="submit" class="btn-corporate-sm btn-corporate-success" title="Confirmar reserva">
-                                            <i class="fas fa-check"></i>
-                                        </button>
-                                    </form>
-                                    <form action="{{ url_for('reserva_oferta.rejeitar_reserva', rid=r.id) }}" method="POST" class="inline-form">
-                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                        <button type="submit" class="btn-corporate-sm btn-corporate-danger" title="Rejeitar reserva">
-                                            <i class="fas fa-times"></i>
-                                        </button>
-                                    </form>
-                                    <form action="{{ url_for('reserva_oferta.cancelar_reserva', rid=r.id) }}" method="POST" class="inline-form">
-                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                        <button type="submit" class="btn-corporate-sm btn-corporate-danger" title="Cancelar reserva">
-                                            <i class="fas fa-ban"></i>
-                                        </button>
-                                    </form>
-                                    <form action="{{ url_for('reserva_oferta.expirar_reserva', rid=r.id) }}" method="POST" class="inline-form">
-                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                        <button type="submit" class="btn-corporate-sm btn-corporate-warning" title="Expirar reserva">
-                                            <i class="fas fa-clock"></i>
-                                        </button>
-                                    </form>
+                                    {% if r.status == 'reservada' %}
+                                        {% if pode_gerenciar %}
+                                        <form action="{{ url_for('aprovacao_farmaceutica.aprovar_reserva', rid=r.id) }}" method="POST" class="inline-form">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            <button type="submit" class="btn-corporate-sm btn-corporate-success" title="Aprovar reserva (farmacêutico)">
+                                                <i class="fas fa-user-check"></i>
+                                            </button>
+                                        </form>
+                                        <form action="{{ url_for('aprovacao_farmaceutica.rejeitar_reserva', rid=r.id) }}" method="POST" class="inline-form">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            <button type="submit" class="btn-corporate-sm btn-corporate-danger" title="Rejeitar reserva (farmacêutico)">
+                                                <i class="fas fa-user-times"></i>
+                                            </button>
+                                        </form>
+                                        {% endif %}
+                                        {% if is_admin_user %}
+                                        <form action="{{ url_for('reserva_oferta.cancelar_reserva', rid=r.id) }}" method="POST" class="inline-form">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            <button type="submit" class="btn-corporate-sm btn-corporate-danger" title="Cancelar reserva">
+                                                <i class="fas fa-ban"></i>
+                                            </button>
+                                        </form>
+                                        <form action="{{ url_for('reserva_oferta.expirar_reserva', rid=r.id) }}" method="POST" class="inline-form">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            <button type="submit" class="btn-corporate-sm btn-corporate-warning" title="Expirar reserva">
+                                                <i class="fas fa-clock"></i>
+                                            </button>
+                                        </form>
+                                        {% endif %}
+                                    {% elif r.status == 'aprovada' %}
+                                        {% if vinculada_farmacia %}
+                                        <form action="{{ url_for('reserva_oferta.confirmar_reserva', rid=r.id) }}" method="POST" class="inline-form">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            <button type="submit" class="btn-corporate-sm btn-corporate-success" title="Confirmar reserva">
+                                                <i class="fas fa-check"></i>
+                                            </button>
+                                        </form>
+                                        {% endif %}
+                                        {% if pode_gerenciar %}
+                                        <form action="{{ url_for('aprovacao_farmaceutica.rejeitar_reserva', rid=r.id) }}" method="POST" class="inline-form">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            <button type="submit" class="btn-corporate-sm btn-corporate-danger" title="Rejeitar reserva (farmacêutico)">
+                                                <i class="fas fa-user-times"></i>
+                                            </button>
+                                        </form>
+                                        {% endif %}
+                                        {% if is_admin_user %}
+                                        <form action="{{ url_for('reserva_oferta.cancelar_reserva', rid=r.id) }}" method="POST" class="inline-form">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            <button type="submit" class="btn-corporate-sm btn-corporate-danger" title="Cancelar reserva">
+                                                <i class="fas fa-ban"></i>
+                                            </button>
+                                        </form>
+                                        {% endif %}
+                                    {% elif r.status == 'confirmada' %}
+                                        {% if vinculada_farmacia %}
+                                        <form action="{{ url_for('despacho.realizar_despacho', rid=r.id) }}" method="POST" class="inline-form">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            <button type="submit" class="btn-corporate-sm btn-corporate-warning" title="Despachar reserva">
+                                                <i class="fas fa-truck"></i>
+                                            </button>
+                                        </form>
+                                        {% endif %}
+                                    {% endif %}
                                 </div>
-                                {% endif %}
                             </td>
                         </tr>
                         {% endfor %}

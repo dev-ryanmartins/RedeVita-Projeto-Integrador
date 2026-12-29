@@ -255,6 +255,7 @@ def create_app(config_overrides=None):
     mail.init_app(app)
     init_db(app)
     csrf.init_app(app)
+    csrf.exempt(api_v1_bp)
     limiter.init_app(app)
     compress.init_app(app)
     cache.init_app(app)

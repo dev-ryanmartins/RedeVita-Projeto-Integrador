@@ -1,0 +1,8 @@
+{
+  "buildCommand": "flutter build web --release --base-href=/ --dart-define=API_BASE_URL=https://sua-api.up.railway.app",
+  "outputDirectory": "build/web",
+  "framework": null,
+  "rewrites": [
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}

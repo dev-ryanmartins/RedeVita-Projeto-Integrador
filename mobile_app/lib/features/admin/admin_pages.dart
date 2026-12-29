@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/api_client.dart';
 import '../../core/auth.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
@@ -186,5 +187,8 @@ class ProfilePage extends ConsumerWidget {
   }
 }
 
-String get apiBaseUrlShort =>
-    Uri.parse(const String.fromEnvironment('API_BASE_URL', defaultValue: 'http://localhost:5000')).host;
+String get apiBaseUrlShort {
+  final url = ApiClient.baseUrl;
+  if (url.isEmpty) return 'mesma origem';
+  return Uri.parse(url).host;
+}

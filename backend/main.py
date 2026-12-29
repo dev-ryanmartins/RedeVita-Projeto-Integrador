@@ -1,7 +1,7 @@
 import os
 import sys
 import logging
-from flask import Flask, render_template, redirect, url_for, request
+from flask import Flask, render_template, redirect, url_for, request, send_from_directory, jsonify
 from flask_login import LoginManager
 from flask_mail import Mail
 from flask_wtf.csrf import CSRFProtect
@@ -188,6 +188,20 @@ def _executar_seed_demo(app):
         )
 
 
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_APP_WEB_DIR = os.path.join(_REPO_ROOT, "mobile_app", "build", "web")
+
+
+def _app_web_disponivel():
+    return os.path.isdir(_APP_WEB_DIR) and os.path.isfile(os.path.join(_APP_WEB_DIR, "index.html"))
+
+
+def _responder_app_index():
+    if not _app_web_disponivel():
+        return jsonify({"erro": {"mensagem": "App web não compilado. Execute 'flutter build web --base-href=/app/' em mobile_app/.", "codigo": "app_not_built"}}), 404
+    return send_from_directory(_APP_WEB_DIR, "index.html")
+
+
 def create_app(config_overrides=None):
     """Create and configure the Flask application.
 
@@ -336,7 +350,9 @@ def create_app(config_overrides=None):
     def adicionar_cors_api(response):
         if request.path.startswith("/api/"):
             origin = request.headers.get("Origin")
-            if origin:
+            permitidas = [o.strip() for o in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+            origem_ok = bool(origin) and (not permitidas or origin in permitidas)
+            if origem_ok:
                 response.headers["Access-Control-Allow-Origin"] = origin
                 response.headers["Access-Control-Allow-Credentials"] = "true"
                 response.headers["Access-Control-Allow-Headers"] = (
@@ -353,6 +369,21 @@ def create_app(config_overrides=None):
     @app.route("/prescriptions")
     def prescriptions_legacy():
         return redirect(url_for("medical.prescriptions"))
+
+    @app.route("/app")
+    @app.route("/app/")
+    def app_web_index():
+        return _responder_app_index()
+
+    @app.route("/app/<path:filename>")
+    def app_web_static(filename):
+        if _app_web_disponivel():
+            arquivo = os.path.normpath(os.path.join(_APP_WEB_DIR, filename))
+            if arquivo.startswith(_APP_WEB_DIR) and os.path.isfile(arquivo):
+                return send_from_directory(_APP_WEB_DIR, filename)
+            if "." not in os.path.basename(filename):
+                return _responder_app_index()
+        return jsonify({"erro": {"mensagem": "Recurso não encontrado.", "codigo": "not_found"}}), 404
 
     @app.route("/health")
     @app.route("/api/v1/ping")

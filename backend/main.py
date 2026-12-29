@@ -261,6 +261,17 @@ def create_app(config_overrides=None):
     cache.init_app(app)
     app.cache = cache
 
+    @app.after_request
+    def relaxar_framing_app_web(response):
+        if request.path == "/app" or request.path.startswith("/app/"):
+            response.headers.pop("X-Frame-Options", None)
+            csp = response.headers.get("Content-Security-Policy")
+            if csp:
+                response.headers["Content-Security-Policy"] = csp.replace(
+                    "frame-ancestors 'none'", "frame-ancestors *"
+                )
+        return response
+
     Talisman(
         app,
         force_https=False,

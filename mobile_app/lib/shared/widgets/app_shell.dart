@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/auth.dart';
+import '../../core/realtime/realtime_providers.dart';
+import '../../core/realtime/realtime_service.dart';
 import '../../core/responsive.dart';
 import '../../core/theme.dart';
 
@@ -62,6 +64,14 @@ class AppShell extends ConsumerStatefulWidget {
 class _AppShellState extends ConsumerState<AppShell> {
   int _bottomIndex = 0;
 
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ref.read(realtimeServiceProvider).start();
+    });
+  }
+
   int _indexForLocation(String location) {
     for (var i = 0; i < bottomNavRoutes.length; i++) {
       if (location.startsWith(bottomNavRoutes[i])) return i;
@@ -74,6 +84,8 @@ class _AppShellState extends ConsumerState<AppShell> {
     final location = GoRouterState.of(context).uri.path;
     _bottomIndex = _indexForLocation(location);
     final auth = ref.watch(authControllerProvider);
+    ref.listen(realtimeEventsProvider, (_, __) => bumpDataVersion(ref));
+    final rtStatus = ref.watch(realtimeStatusProvider).valueOrNull ?? RealtimeStatus.disconnected;
 
     if (Responsive.isDesktop(context)) {
       return Scaffold(
@@ -81,7 +93,14 @@ class _AppShellState extends ConsumerState<AppShell> {
           children: [
             _Sidebar(currentPath: location),
             const VerticalDivider(width: 1, color: RedeVitaColors.border),
-            Expanded(child: widget.child),
+            Expanded(
+              child: Column(
+                children: [
+                  _RealtimeBar(status: rtStatus),
+                  Expanded(child: widget.child),
+                ],
+              ),
+            ),
           ],
         ),
       );
@@ -89,7 +108,12 @@ class _AppShellState extends ConsumerState<AppShell> {
 
     return Scaffold(
       drawer: _MobileDrawer(currentPath: location, usuario: auth.usuario),
-      body: widget.child,
+      body: Column(
+        children: [
+          _RealtimeBar(status: rtStatus),
+          Expanded(child: widget.child),
+        ],
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _bottomIndex,
         onDestinationSelected: (i) => context.go(bottomNavRoutes[i]),
@@ -178,6 +202,39 @@ class _Sidebar extends ConsumerWidget {
             _UserFooter(auth: auth),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _RealtimeBar extends StatelessWidget {
+  final RealtimeStatus status;
+
+  const _RealtimeBar({required this.status});
+
+  @override
+  Widget build(BuildContext context) {
+    final (color, label) = switch (status) {
+      RealtimeStatus.connected => (RedeVitaColors.success, 'Ao vivo'),
+      RealtimeStatus.connecting => (RedeVitaColors.warning, 'Conectando...'),
+      RealtimeStatus.reconnecting => (RedeVitaColors.warning, 'Reconectando...'),
+      RealtimeStatus.disconnected => (RedeVitaColors.danger, 'Offline'),
+    };
+    return Container(
+      height: 22,
+      width: double.infinity,
+      color: RedeVitaColors.bgCard,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Text(label, style: TextStyle(fontSize: 10, color: color, fontWeight: FontWeight.w600)),
+        ],
       ),
     );
   }

@@ -1,7 +1,8 @@
+import queue
 import re
 from datetime import date, datetime, timedelta
 
-from flask import Blueprint, request, current_app
+from flask import Blueprint, Response, request, current_app, stream_with_context
 from flask_login import logout_user
 from sqlalchemy import or_, func
 
@@ -14,7 +15,8 @@ from app.core.decorators import (
     farmaceutico_required,
     medico_required,
 )
-from app.core.jwt_auth import jwt_ou_sessao_required, gerar_token, autenticar_requisicao
+from app.core.jwt_auth import jwt_ou_sessao_required, gerar_token, autenticar_requisicao, obter_usuario_do_token
+from app.core import realtime
 from app.core.security import criptografar_senha, verificar_senha, validar_forca_senha
 from app.database import db
 from app.extensions import limiter
@@ -410,7 +412,6 @@ def criar_medicamento():
             tarja=tarja,
             principio_ativo=dados.get("principio_ativo") or None,
             uso_continuo=bool(dados.get("uso_continuo")),
-            controlado=bool(dados.get("controlado")),
             referencia_id=dados.get("referencia_id"),
         )
         db.session.add(med)
@@ -954,3 +955,35 @@ def listar_logs():
 
     query = LogAtividade.query.order_by(LogAtividade.created_at.desc())
     return _envelope_paginado(query, serializar, "logs")
+
+
+@api_v1_bp.route("/events", methods=["GET"])
+def eventos_stream():
+    auth = request.headers.get("Authorization", "")
+    token = request.args.get("token") or (auth[7:].strip() if auth.startswith("Bearer ") else None)
+    usuario = obter_usuario_do_token(token) if token else autenticar_requisicao()
+    if not usuario or usuario.ativo is False:
+        return resposta_erro("Autenticação necessária.", 401)
+
+    @stream_with_context
+    def stream():
+        q = realtime.assinar()
+        try:
+            yield "retry: 3000\n\n"
+            while True:
+                try:
+                    yield q.get(timeout=15)
+                except queue.Empty:
+                    yield ": heartbeat\n\n"
+        finally:
+            realtime.desassinar(q)
+
+    return Response(
+        stream(),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )

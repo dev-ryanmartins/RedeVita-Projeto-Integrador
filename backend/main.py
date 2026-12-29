@@ -254,6 +254,9 @@ def create_app(config_overrides=None):
 
     mail.init_app(app)
     init_db(app)
+    from app.core import realtime
+
+    realtime.registrar_ouvintes()
     csrf.init_app(app)
     csrf.exempt(api_v1_bp)
     limiter.init_app(app)

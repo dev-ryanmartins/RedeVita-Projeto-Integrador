@@ -61,7 +61,14 @@ class ApiClient {
     const defined = String.fromEnvironment('API_BASE_URL');
     if (defined.isNotEmpty) return defined;
     if (kIsWeb) return '';
-    return 'http://10.0.2.2:5000';
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.android:
+        return 'http://10.0.2.2:5000';
+      case TargetPlatform.iOS:
+        return 'http://localhost:5000';
+      default:
+        return 'http://127.0.0.1:5000';
+    }
   }
 
   late final Dio dio;

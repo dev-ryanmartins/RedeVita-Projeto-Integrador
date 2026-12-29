@@ -17,3 +17,4 @@ from app.models.entrega_institucional import EntregaInstitucional
 from app.models.receita_anexo import ReceitaAnexo
 from app.models.device_token import DeviceToken
 from app.models.campanha import Campanha
+from app.models.idempotency import RequisicaoIdempotente

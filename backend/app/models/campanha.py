@@ -14,6 +14,8 @@ class Campanha(db.Model):
     data_fim = db.Column(db.Date, nullable=True)
     status = db.Column(db.String(20), default="ativa")  # ativa, concluida, cancelada
     criador_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"), nullable=True)
+    oculto = db.Column(db.Boolean, default=False, nullable=False)
+    denuncias = db.Column(db.Integer, default=0, nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     def __repr__(self):

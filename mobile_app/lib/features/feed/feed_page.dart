@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api_client.dart';
+import '../../core/offline/offline_queue.dart';
 import '../../core/providers.dart';
 import '../../core/realtime/realtime_providers.dart';
 import '../../core/theme.dart';
@@ -91,18 +92,45 @@ class FeedPage extends ConsumerWidget {
     );
     if (ok != true) return;
     try {
-      await ref.read(apiClientProvider).post('/api/v1/feed/publicacoes', body: {
+      final resultado = await ref.read(offlineQueueProvider).submit('/api/v1/feed/publicacoes', {
         'titulo': tituloCtrl.text.trim(),
         'mensagem': msgCtrl.text.trim(),
         'tipo': tipo,
       });
       ref.invalidate(feedProvider);
       bumpDataVersion(ref);
-      if (context.mounted) showAppSnack(context, 'Publicação criada.');
+      if (context.mounted) {
+        showAppSnack(
+          context,
+          resultado == SubmitResult.enfileirado
+              ? 'Sem conexão — publicação na fila, será enviada ao reconectar.'
+              : 'Publicação criada.',
+        );
+      }
     } catch (e) {
       if (context.mounted) showAppSnack(context, 'Erro ao publicar: $e', error: true);
     }
   }
+
+}
+
+Future<void> _moderarItem(BuildContext context, WidgetRef ref, Map<String, dynamic> item, String acao) async {
+    final tipo = item['tipo']?.toString() ?? '';
+    final id = item['id'];
+    if (tipo != 'campanha' || id == null) return;
+    try {
+      final api = ref.read(apiClientProvider);
+      if (acao == 'denunciar') {
+        await api.post('/api/v1/feed/$tipo/$id/denunciar', body: {'motivo': ''});
+      } else {
+        await api.post('/api/v1/feed/$tipo/$id/ocultar', body: {});
+      }
+      ref.invalidate(feedProvider);
+      bumpDataVersion(ref);
+      if (context.mounted) showAppSnack(context, acao == 'denunciar' ? 'Denúncia registrada.' : 'Publicação ocultada.');
+    } catch (e) {
+      if (context.mounted) showAppSnack(context, 'Erro: $e', error: true);
+    }
 }
 
 class _FeedBody extends ConsumerWidget {
@@ -138,13 +166,13 @@ class _FeedBody extends ConsumerWidget {
   }
 }
 
-class _FeedCard extends StatelessWidget {
+class _FeedCard extends ConsumerWidget {
   final Map<String, dynamic> item;
 
   const _FeedCard({required this.item});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final tipo = item['tipo']?.toString() ?? '';
     final (icone, cor, rotulo) = switch (tipo) {
       'doacao' => (Icons.volunteer_activism_outlined, RedeVitaColors.success, 'Doação'),
@@ -172,6 +200,17 @@ class _FeedCard extends StatelessWidget {
                 Text('${item['distancia_km']} km', style: const TextStyle(color: RedeVitaColors.textMuted, fontSize: 12)),
               if (criado != null)
                 Text(_tempoRelativo(criado), style: const TextStyle(color: RedeVitaColors.textMuted, fontSize: 12)),
+              if (tipo == 'campanha')
+                PopupMenuButton<String>(
+                  icon: const Icon(Icons.more_vert, size: 18, color: RedeVitaColors.textMuted),
+                  color: RedeVitaColors.bgCard,
+                  onSelected: (acao) => _moderarItem(context, ref, item, acao),
+                  itemBuilder: (_) => [
+                    if (item['proprio'] == true)
+                      const PopupMenuItem(value: 'ocultar', child: Text('Ocultar')),
+                    const PopupMenuItem(value: 'denunciar', child: Text('Denunciar')),
+                  ],
+                ),
             ],
           ),
           const SizedBox(height: 10),

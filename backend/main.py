@@ -113,6 +113,22 @@ CSP = {
 }
 
 
+def _garantir_colunas_feed(app):
+    from sqlalchemy import inspect, text
+
+    with app.app_context():
+        with db.engine.connect() as conn:
+            inspector = inspect(conn)
+            tabelas = set(inspector.get_table_names())
+            if "campanhas" in tabelas:
+                colunas = {c["name"] for c in inspector.get_columns("campanhas")}
+                if "oculto" not in colunas:
+                    conn.execute(text("ALTER TABLE campanhas ADD COLUMN oculto BOOLEAN DEFAULT FALSE NOT NULL"))
+                if "denuncias" not in colunas:
+                    conn.execute(text("ALTER TABLE campanhas ADD COLUMN denuncias INTEGER DEFAULT 0 NOT NULL"))
+            conn.commit()
+
+
 def _inicializar_banco(app, tentativas=6):
     """Cria o esquema e popula a base de referência tolerando corrida entre workers.
 
@@ -130,6 +146,7 @@ def _inicializar_banco(app, tentativas=6):
     for tentativa in range(1, tentativas + 1):
         try:
             db.create_all()
+            _garantir_colunas_feed(app)
             seed_medicamentos_referencia(app)
             return
         except SQLAlchemyError as exc:

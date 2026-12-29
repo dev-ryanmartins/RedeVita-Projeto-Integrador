@@ -1,7 +1,8 @@
+import jwt
 import math
 import queue
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from flask import Blueprint, Response, request, current_app, stream_with_context
 from flask_login import current_user, logout_user
@@ -26,6 +27,7 @@ from app.models.campanha import Campanha
 from app.models.device_token import DeviceToken
 from app.models.doacao import Doacao
 from app.models.farmacia import Farmacia
+from app.models.idempotency import RequisicaoIdempotente
 from app.models.instituicao import Instituicao
 from app.models.log_atividade import LogAtividade
 from app.models.medicamento import Medicamento
@@ -249,6 +251,31 @@ def register():
     except Exception:
         db.session.rollback()
         return resposta_erro(ERRO_INTERNO, "Erro ao realizar cadastro.", 500)
+
+
+@api_v1_bp.route("/auth/refresh", methods=["POST"])
+@limiter.limit("30 per minute", methods=["POST"])
+def refresh_token():
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:].strip() if auth.startswith("Bearer ") else ""
+    if not token:
+        dados = request.get_json(silent=True) or {}
+        token = str(dados.get("token", "")).strip()
+    if not token:
+        return resposta_erro("UNAUTHORIZED", "Token ausente.", 401)
+    try:
+        payload = jwt.decode(
+            token,
+            current_app.config["JWT_SECRET_KEY"],
+            algorithms=["HS256"],
+            leeway=timedelta(hours=24),
+        )
+        usuario = Usuario.query.get(int(payload["sub"]))
+        if not usuario or not usuario.ativo or usuario.credencial_versao != payload.get("cred_versao", 1):
+            return resposta_erro("UNAUTHORIZED", "Sessão inválida.", 401)
+        return resposta_ok({"token": gerar_token(usuario), "usuario": _usuario_json(usuario)}, "Token renovado.")
+    except jwt.PyJWTError:
+        return resposta_erro("UNAUTHORIZED", "Token expirado ou inválido.", 401)
 
 
 @api_v1_bp.route("/auth/me", methods=["GET"])
@@ -980,6 +1007,15 @@ def _coords_usuario(usuario):
     return None, None
 
 
+def _mascarar_nome(nome):
+    if not nome:
+        return None
+    partes = str(nome).strip().split()
+    if len(partes) == 1:
+        return partes[0]
+    return f"{partes[0]} {partes[-1][0].upper()}."
+
+
 def _feed_item(tipo, titulo, descricao, criado_em, status=None, autor=None, usuario=None, extra=None):
     lat, lng = _coords_usuario(usuario) if usuario else (None, None)
     item = {
@@ -1000,7 +1036,8 @@ def _feed_item(tipo, titulo, descricao, criado_em, status=None, autor=None, usua
 @api_v1_bp.route("/feed", methods=["GET"])
 @jwt_ou_sessao_required
 def feed_publico():
-    limite = min(request.args.get("limite", 50, type=int) or 50, 100)
+    limite = min(request.args.get("limite", 30, type=int) or 30, 100)
+    pagina = max(request.args.get("pagina", 1, type=int) or 1, 1)
     lat = request.args.get("lat", type=float)
     lng = request.args.get("lng", type=float)
     raio_km = request.args.get("raio_km", type=float)
@@ -1008,11 +1045,12 @@ def feed_publico():
     if usar_geo and raio_km is None:
         raio_km = 50.0
 
+    busca_por_fonte = min(pagina * limite, 300)
     itens = []
     campanhas = (
-        Campanha.query.filter(Campanha.status == "ativa")
+        Campanha.query.filter(Campanha.status == "ativa", Campanha.oculto.is_(False))
         .order_by(Campanha.created_at.desc())
-        .limit(limite)
+        .limit(busca_por_fonte)
         .all()
     )
     for c in campanhas:
@@ -1024,16 +1062,21 @@ def feed_publico():
                 c.descricao,
                 c.created_at,
                 status=c.status,
-                autor=autor.nome if autor else None,
+                autor=_mascarar_nome(autor.nome if autor else None),
                 usuario=autor,
-                extra={"campanha_tipo": c.tipo, "data_fim": c.data_fim.isoformat() if c.data_fim else None},
+                extra={
+                    "id": c.id,
+                    "proprio": c.criador_id == current_user.id,
+                    "campanha_tipo": c.tipo,
+                    "data_fim": c.data_fim.isoformat() if c.data_fim else None,
+                },
             )
         )
 
     doacoes = (
         Doacao.query.filter(Doacao.cancelado.is_(False))
         .order_by(Doacao.data_doacao.desc())
-        .limit(limite)
+        .limit(busca_por_fonte)
         .all()
     )
     for d in doacoes:
@@ -1042,10 +1085,10 @@ def feed_publico():
             _feed_item(
                 "doacao",
                 f"Doação de {nome}",
-                f"{d.quantidade} unidade(s) doadas por {d.usuario.nome if d.usuario else 'um usuário'}.",
+                f"{d.quantidade} unidade(s) doadas por {_mascarar_nome(d.usuario.nome if d.usuario else None) or 'um usuário'}.",
                 d.data_doacao,
                 status=d.status_conferencia,
-                autor=d.usuario.nome if d.usuario else None,
+                autor=_mascarar_nome(d.usuario.nome if d.usuario else None),
                 usuario=d.usuario,
                 extra={"doacao_id": d.id, "medicamento_id": d.medicamento_id, "quantidade": d.quantidade},
             )
@@ -1063,12 +1106,31 @@ def feed_publico():
         itens = filtrados
 
     itens.sort(key=lambda i: i["criado_em"] or "", reverse=True)
-    return resposta_ok({"itens": itens[:limite], "total": len(itens)})
+    total = len(itens)
+    inicio = (pagina - 1) * limite
+    paginas = max((total + limite - 1) // limite, 1)
+    return resposta_ok(
+        {
+            "itens": itens[inicio : inicio + limite],
+            "total": total,
+            "pagina": pagina,
+            "paginas": paginas,
+            "limite": limite,
+        }
+    )
 
 
 @api_v1_bp.route("/feed/publicacoes", methods=["POST"])
 @jwt_ou_sessao_required
 def criar_publicacao_feed():
+    chave_idempotencia = request.headers.get("Idempotency-Key", "").strip()[:80]
+    if chave_idempotencia:
+        existente = RequisicaoIdempotente.query.filter_by(
+            chave=chave_idempotencia, usuario_id=current_user.id
+        ).first()
+        if existente:
+            return Response(existente.resposta or "{}", status=existente.status_code, mimetype="application/json")
+
     dados = request.get_json(silent=True) or {}
     titulo = sanitizar_input_string(dados.get("titulo", ""), max_length=200)
     mensagem = sanitizar_input_string(dados.get("mensagem", ""), max_length=2000)
@@ -1101,11 +1163,72 @@ def criar_publicacao_feed():
         excluir_usuario_id=current_user.id,
     )
     registrar_log("Publicação no feed", f'"{titulo}" publicada via API v1 por {current_user.nome}')
-    return resposta_ok(
+    resposta = resposta_ok(
         {"id": campanha.id, "titulo": campanha.titulo, "tipo": campanha.tipo, "status": campanha.status},
         "Publicação criada.",
         201,
     )
+    if chave_idempotencia:
+        db.session.add(
+            RequisicaoIdempotente(
+                chave=chave_idempotencia,
+                usuario_id=current_user.id,
+                endpoint="/feed/publicacoes",
+                status_code=resposta[1],
+                resposta=resposta[0].get_data(as_text=True),
+            )
+        )
+        db.session.commit()
+    return resposta
+
+
+def _obter_campanha_feed(item_id):
+    campanha = db.session.get(Campanha, item_id)
+    if not campanha:
+        return None, resposta_erro(ERRO_NAO_ENCONTRADO, "Publicação não encontrada.", 404)
+    return campanha, None
+
+
+@api_v1_bp.route("/feed/<tipo>/<int:item_id>/ocultar", methods=["POST"])
+@jwt_ou_sessao_required
+def ocultar_item_feed(tipo, item_id):
+    if tipo not in ("campanha", "publicacao"):
+        return resposta_erro(ERRO_VALIDACAO, "Apenas publicações podem ser ocultadas.", 422)
+    campanha, erro = _obter_campanha_feed(item_id)
+    if erro:
+        return erro
+    eh_dono = campanha.criador_id == current_user.id
+    eh_admin = cargo_permitido(current_user.cargo, ("Admin",))
+    if not (eh_dono or eh_admin):
+        return resposta_erro("FORBIDDEN", "Sem permissão para ocultar este item.", 403)
+    campanha.oculto = True
+    db.session.commit()
+    realtime.emitir_evento("feed_atualizado", {"id": campanha.id, "tipo": "ocultar"})
+    return resposta_ok({"id": campanha.id, "oculto": True}, "Publicação ocultada.")
+
+
+@api_v1_bp.route("/feed/<tipo>/<int:item_id>/denunciar", methods=["POST"])
+@jwt_ou_sessao_required
+def denunciar_item_feed(tipo, item_id):
+    if tipo not in ("campanha", "publicacao"):
+        return resposta_erro(ERRO_VALIDACAO, "Apenas publicações podem ser denunciadas.", 422)
+    campanha, erro = _obter_campanha_feed(item_id)
+    if erro:
+        return erro
+    dados = request.get_json(silent=True) or {}
+    motivo = sanitizar_input_string(dados.get("motivo", ""), max_length=500)
+    campanha.denuncias = (campanha.denuncias or 0) + 1
+    ocultou = False
+    if campanha.denuncias >= 3:
+        campanha.oculto = True
+        ocultou = True
+    db.session.commit()
+    registrar_log(
+        "Denúncia no feed",
+        f'Publicação #{campanha.id} denunciada por {current_user.nome} ({campanha.denuncias}x). Motivo: {motivo or "não informado"}',
+    )
+    realtime.emitir_evento("feed_atualizado", {"id": campanha.id, "tipo": "denuncia"})
+    return resposta_ok({"id": campanha.id, "denuncias": campanha.denuncias, "oculto": ocultou}, "Denúncia registrada.")
 
 
 @api_v1_bp.route("/devices/register", methods=["POST"])

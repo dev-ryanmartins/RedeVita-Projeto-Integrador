@@ -91,11 +91,49 @@ class ApiClient {
           }
           handler.next(options);
         },
-        onError: (error, handler) {
+        onError: (error, handler) async {
+          final status = error.response?.statusCode;
+          final path = error.requestOptions.path;
+          final jaTentou = error.requestOptions.extra['retry_401'] == true;
+          final rotasAuth = path.contains('/auth/login') || path.contains('/auth/register') || path.contains('/auth/refresh');
+          if (status == 401 && !jaTentou && !rotasAuth && await _tentarRefresh()) {
+            error.requestOptions.extra['retry_401'] = true;
+            try {
+              final response = await dio.fetch(error.requestOptions);
+              return handler.resolve(response);
+            } catch (e) {
+              if (e is DioException) return handler.next(_normalizeError(e));
+              return handler.next(error);
+            }
+          }
           handler.next(_normalizeError(error));
         },
       ),
     );
+  }
+
+  Future<bool> _tentarRefresh() async {
+    final token = await TokenStorage.readToken();
+    if (token == null || token.isEmpty) return false;
+    try {
+      final dioSimples = Dio(BaseOptions(baseUrl: baseUrl));
+      final response = await dioSimples.post(
+        '/api/v1/auth/refresh',
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+      final data = response.data;
+      String? novoToken;
+      if (data is Map<String, dynamic>) {
+        final dados = data['dados'];
+        if (dados is Map<String, dynamic>) novoToken = dados['token']?.toString();
+        novoToken ??= data['token']?.toString();
+      }
+      if (novoToken != null && novoToken.isNotEmpty) {
+        await TokenStorage.writeToken(novoToken);
+        return true;
+      }
+    } catch (_) {}
+    return false;
   }
 
   DioException _normalizeError(DioException error) {
@@ -152,8 +190,8 @@ class ApiClient {
     return unwrap(response.data);
   }
 
-  Future<dynamic> post(String path, {dynamic body}) async {
-    final response = await dio.post(path, data: body);
+  Future<dynamic> post(String path, {dynamic body, Map<String, String>? headers}) async {
+    final response = await dio.post(path, data: body, options: Options(headers: headers));
     return unwrap(response.data);
   }
 

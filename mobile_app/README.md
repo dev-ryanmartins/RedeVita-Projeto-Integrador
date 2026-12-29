@@ -68,3 +68,13 @@ O app tem a tela **Feed** (menu Comunidade) consumindo `GET /api/v1/feed` — do
    - Windows no Wi-Fi: `flutter run -d windows --dart-define=API_BASE_URL=https://<mesma-url>`
 3. Em um dispositivo, abra **Comunidade → Feed** e toque em **+** para publicar (ou faça uma doação).
 4. No outro dispositivo o item aparece no feed instantaneamente (SSE) e, com FCM configurado, chega também como notificação push — tocar na notificação atualiza as telas.
+
+## Checklist de aceitação — resiliência e privacidade
+
+- [ ] **4G/5G vs Wi-Fi**: publicação feita no celular (4G/5G) aparece no feed do Windows (outro Wi-Fi) em tempo real via SSE, sem contato salvo — ambos apontando para a mesma `API_BASE_URL` pública.
+- [ ] **Queda de rede**: com o app sem sinal, uma publicação fica na fila local (badge âmbar "N publicações pendentes" no topo); ao voltar o sinal ela é enviada automaticamente com `Idempotency-Key` — sem duplicar mesmo em timeout.
+- [ ] **Sessão**: token JWT renovado silenciosamente via `POST /api/v1/auth/refresh` quando expira (janela de 24h) — SSE e chamadas retomam sem novo login.
+- [ ] **Push/permissões**: Android 13+ solicita `POST_NOTIFICATIONS` antes de registrar o token FCM; tokens inválidos são desativados no backend no envio; Windows recebe notificação local do sistema em eventos de tempo real.
+- [ ] **LGPD**: `GET /api/v1/feed` retorna apenas dados públicos/aproximados — autor mascarado ("Ana A."), sem CPF, e-mail, receita ou endereço exato; feed paginado (`pagina`, `limite`, `total`, `paginas`) e com filtro geográfico (`lat`, `lng`, `raio_km`).
+- [ ] **Moderação**: publicações podem ser denunciadas (`POST /api/v1/feed/<tipo>/<id>/denunciar`, oculta automática a partir de 3 denúncias) e ocultadas pelo autor/admin (`.../ocultar`).
+- [ ] **Regressão**: `flutter analyze` sem erros e `pytest` passando sem falhas.

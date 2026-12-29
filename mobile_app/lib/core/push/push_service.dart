@@ -46,13 +46,15 @@ class PushService {
   Future<void> init({void Function()? onEvent}) async {
     if (_initialized || kIsWeb) return;
     _initialized = true;
+    try {
+      await _configurarNotificacoesLocais();
+    } catch (_) {}
     final suportado = defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS ||
         defaultTargetPlatform == TargetPlatform.macOS;
     if (!suportado) return;
     try {
       await Firebase.initializeApp();
-      await _configurarNotificacoesLocais();
       final messaging = FirebaseMessaging.instance;
       await messaging.requestPermission();
       final token = await messaging.getToken();
@@ -61,7 +63,7 @@ class PushService {
       _msgSub = FirebaseMessaging.onMessage.listen((msg) async {
         onEvent?.call();
         final n = msg.notification;
-        if (n != null && defaultTargetPlatform == TargetPlatform.android) {
+        if (n != null) {
           await _local.show(
             n.hashCode,
             n.title,
@@ -75,6 +77,8 @@ class PushService {
                 priority: Priority.high,
                 icon: '@mipmap/ic_launcher',
               ),
+              iOS: const DarwinNotificationDetails(),
+              macOS: const DarwinNotificationDetails(),
             ),
           );
         }
@@ -93,7 +97,19 @@ class PushService {
       const InitializationSettings(android: android, iOS: darwin, macOS: darwin),
     );
     final androidPlugin = _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    await androidPlugin?.requestNotificationsPermission();
     await androidPlugin?.createNotificationChannel(_canalAndroid);
+  }
+
+  Future<void> notificarLocal(String titulo, String corpo) async {
+    try {
+      await _local.show(
+        titulo.hashCode,
+        titulo,
+        corpo,
+        const NotificationDetails(),
+      );
+    } catch (_) {}
   }
 
   Future<void> _registrarToken(String token) async {

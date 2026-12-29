@@ -49,15 +49,26 @@ def notificar_usuarios(titulo, corpo, dados=None, excluir_usuario_id=None, plata
             query = query.filter(DeviceToken.usuario_id != excluir_usuario_id)
         if plataforma:
             query = query.filter(DeviceToken.plataforma == plataforma)
-        tokens = [d.token for d in query.all()]
-        if not tokens:
+        devices = query.all()
+        if not devices:
             return 0
+        tokens = [d.token for d in devices]
         mensagem = messaging.MulticastMessage(
             tokens=tokens,
             notification=messaging.Notification(title=titulo, body=corpo),
             data={k: str(v) for k, v in (dados or {}).items()},
         )
         resposta = messaging.send_each_for_multicast(mensagem)
+        tokens_invalidos = set()
+        for device, resp in zip(devices, resposta.responses):
+            exc = getattr(resp, "exception", None)
+            nome_exc = type(exc).__name__ if exc else ""
+            if nome_exc in ("UnregisteredError", "InvalidArgumentError", "SenderIdMismatchError"):
+                tokens_invalidos.add(device.token)
+                device.ativo = False
+        if tokens_invalidos:
+            db.session.commit()
+            _logger.info("FCM: %s tokens inválidos desativados", len(tokens_invalidos))
         _logger.info("FCM enviado: %s sucessos, %s falhas", resposta.success_count, resposta.failure_count)
         return resposta.success_count
     except Exception as exc:

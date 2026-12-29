@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/auth.dart';
+import '../../core/offline/offline_queue.dart';
 import '../../core/push/push_service.dart';
 import '../../core/realtime/realtime_providers.dart';
 import '../../core/realtime/realtime_service.dart';
@@ -63,16 +65,32 @@ class AppShell extends ConsumerStatefulWidget {
   ConsumerState<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends ConsumerState<AppShell> {
+class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver {
   int _bottomIndex = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(realtimeServiceProvider).start();
       ref.read(pushServiceProvider).init(onEvent: () => bumpDataVersion(ref));
+      ref.read(offlineQueueProvider).flush();
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      ref.read(realtimeServiceProvider).start();
+      ref.read(offlineQueueProvider).flush();
+    }
   }
 
   int _indexForLocation(String location) {
@@ -87,7 +105,29 @@ class _AppShellState extends ConsumerState<AppShell> {
     final location = GoRouterState.of(context).uri.path;
     _bottomIndex = _indexForLocation(location);
     final auth = ref.watch(authControllerProvider);
-    ref.listen(realtimeEventsProvider, (_, __) => bumpDataVersion(ref));
+    ref.listen(realtimeEventsProvider, (_, next) {
+      bumpDataVersion(ref);
+      final evento = next.valueOrNull;
+      if (evento == null) return;
+      ref.read(offlineQueueProvider).flush();
+      if (defaultTargetPlatform == TargetPlatform.windows && evento.type != 'novo_evento') {
+        const rotulos = {
+          'medicamento_atualizado': 'Inventário atualizado',
+          'doacao_atualizada': 'Doação atualizada',
+          'cadastro_atualizado': 'Cadastro atualizado',
+          'feed_atualizado': 'Novo item no feed',
+          'receita_atualizada': 'Receita atualizada',
+          'reserva_atualizada': 'Reserva atualizada',
+          'oferta_atualizada': 'Oferta atualizada',
+          'entrega_atualizada': 'Entrega atualizada',
+          'necessidade_atualizada': 'Necessidade atualizada',
+        };
+        ref.read(pushServiceProvider).notificarLocal(
+              'RedeVita',
+              rotulos[evento.type] ?? 'Atualização em tempo real',
+            );
+      }
+    });
     final rtStatus = ref.watch(realtimeStatusProvider).valueOrNull ?? RealtimeStatus.disconnected;
 
     if (Responsive.isDesktop(context)) {
@@ -100,6 +140,7 @@ class _AppShellState extends ConsumerState<AppShell> {
               child: Column(
                 children: [
                   _RealtimeBar(status: rtStatus),
+                  const _PendingBar(),
                   Expanded(child: widget.child),
                 ],
               ),
@@ -114,6 +155,7 @@ class _AppShellState extends ConsumerState<AppShell> {
       body: Column(
         children: [
           _RealtimeBar(status: rtStatus),
+          const _PendingBar(),
           Expanded(child: widget.child),
         ],
       ),
@@ -237,6 +279,32 @@ class _RealtimeBar extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           Text(label, style: TextStyle(fontSize: 10, color: color, fontWeight: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
+}
+
+class _PendingBar extends ConsumerWidget {
+  const _PendingBar();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final pendentes = ref.watch(pendingCountProvider).valueOrNull ?? 0;
+    if (pendentes <= 0) return const SizedBox.shrink();
+    return Container(
+      height: 22,
+      width: double.infinity,
+      color: RedeVitaColors.warning.withOpacity(0.15),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        children: [
+          const Icon(Icons.cloud_upload_outlined, size: 12, color: RedeVitaColors.warning),
+          const SizedBox(width: 6),
+          Text(
+            '$pendentes ${pendentes == 1 ? 'publicação pendente' : 'publicações pendentes'} — enviando ao reconectar',
+            style: const TextStyle(fontSize: 10, color: RedeVitaColors.warning, fontWeight: FontWeight.w600),
+          ),
         ],
       ),
     );

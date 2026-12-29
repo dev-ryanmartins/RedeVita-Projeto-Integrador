@@ -18,3 +18,4 @@ from app.models.receita_anexo import ReceitaAnexo
 from app.models.device_token import DeviceToken
 from app.models.campanha import Campanha
 from app.models.idempotency import RequisicaoIdempotente
+from app.models.feed_interacao import FeedInteracao

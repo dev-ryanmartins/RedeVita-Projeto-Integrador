@@ -24,6 +24,7 @@ const navSections = <String, List<NavItem>>{
   'Principal': [
     NavItem('Dashboard', Icons.dashboard_outlined, '/dashboard', 'Principal'),
     NavItem('Inventário', Icons.inventory_2_outlined, '/inventario', 'Principal'),
+    NavItem('Triagem', Icons.qr_code_scanner, '/triagem', 'Principal'),
     NavItem('Doações', Icons.volunteer_activism_outlined, '/doacoes', 'Principal'),
     NavItem('Pacientes', Icons.personal_injury_outlined, '/pacientes', 'Principal'),
     NavItem('Médicos', Icons.medical_services_outlined, '/medicos', 'Principal'),

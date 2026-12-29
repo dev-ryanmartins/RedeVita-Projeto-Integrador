@@ -126,6 +126,8 @@ def _garantir_colunas_feed(app):
                     conn.execute(text("ALTER TABLE campanhas ADD COLUMN oculto BOOLEAN DEFAULT FALSE NOT NULL"))
                 if "denuncias" not in colunas:
                     conn.execute(text("ALTER TABLE campanhas ADD COLUMN denuncias INTEGER DEFAULT 0 NOT NULL"))
+                if "expira_em" not in colunas:
+                    conn.execute(text("ALTER TABLE campanhas ADD COLUMN expira_em TIMESTAMP"))
             conn.commit()
 
 

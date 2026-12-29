@@ -26,6 +26,7 @@ from app.extensions import limiter
 from app.models.campanha import Campanha
 from app.models.device_token import DeviceToken
 from app.models.doacao import Doacao
+from app.models.feed_interacao import FeedInteracao
 from app.models.farmacia import Farmacia
 from app.models.idempotency import RequisicaoIdempotente
 from app.models.instituicao import Instituicao
@@ -1033,6 +1034,34 @@ def _feed_item(tipo, titulo, descricao, criado_em, status=None, autor=None, usua
     return item
 
 
+def _interacoes_por_campanha(campanha_ids):
+    resultado = {}
+    if not campanha_ids:
+        return resultado
+    reacoes_validas = ("posso_retirar", "tenho_unidade", "confirmado")
+    for inter in FeedInteracao.query.filter(FeedInteracao.campanha_id.in_(campanha_ids)).order_by(FeedInteracao.created_at.asc()).all():
+        entrada = resultado.setdefault(inter.campanha_id, {"reacoes": {}, "comentarios": []})
+        if inter.tipo == "reacao" and inter.reacao in reacoes_validas:
+            contagem = entrada["reacoes"].setdefault(inter.reacao, {"total": 0, "eu_reagi": False})
+            contagem["total"] += 1
+            if inter.usuario_id == current_user.id:
+                contagem["eu_reagi"] = True
+        elif inter.tipo == "comentario" and inter.texto:
+            if len(entrada["comentarios"]) < 5:
+                autor = db.session.get(Usuario, inter.usuario_id)
+                entrada["comentarios"].append(
+                    {
+                        "autor": _mascarar_nome(autor.nome if autor else None),
+                        "texto": inter.texto,
+                        "criado_em": inter.created_at.isoformat() if inter.created_at else None,
+                    }
+                )
+    for entrada in resultado.values():
+        entrada.setdefault("reacoes", {})
+        entrada.setdefault("comentarios", [])
+    return resultado
+
+
 @api_v1_bp.route("/feed", methods=["GET"])
 @jwt_ou_sessao_required
 def feed_publico():
@@ -1047,12 +1076,18 @@ def feed_publico():
 
     busca_por_fonte = min(pagina * limite, 300)
     itens = []
+    agora = datetime.utcnow()
     campanhas = (
-        Campanha.query.filter(Campanha.status == "ativa", Campanha.oculto.is_(False))
+        Campanha.query.filter(
+            Campanha.status == "ativa",
+            Campanha.oculto.is_(False),
+            (Campanha.expira_em.is_(None)) | (Campanha.expira_em > agora),
+        )
         .order_by(Campanha.created_at.desc())
         .limit(busca_por_fonte)
         .all()
     )
+    interacoes = _interacoes_por_campanha([c.id for c in campanhas])
     for c in campanhas:
         autor = db.session.get(Usuario, c.criador_id) if c.criador_id else None
         itens.append(
@@ -1068,7 +1103,10 @@ def feed_publico():
                     "id": c.id,
                     "proprio": c.criador_id == current_user.id,
                     "campanha_tipo": c.tipo,
+                    "e_status_relampago": c.tipo == "alerta" and c.expira_em is not None,
+                    "expira_em": c.expira_em.isoformat() if c.expira_em else None,
                     "data_fim": c.data_fim.isoformat() if c.data_fim else None,
+                    **interacoes.get(c.id, {}),
                 },
             )
         )
@@ -1140,6 +1178,25 @@ def criar_publicacao_feed():
     if not titulo or not mensagem:
         return resposta_erro(ERRO_VALIDACAO, "Título e mensagem são obrigatórios.", 422)
 
+    expira_em = None
+    duracao_horas = dados.get("duracao_horas")
+    if duracao_horas is not None:
+        try:
+            horas = int(duracao_horas)
+            if horas in (24, 48, 72):
+                expira_em = datetime.utcnow() + timedelta(hours=horas)
+        except (TypeError, ValueError):
+            pass
+    if expira_em is None and dados.get("expira_em"):
+        try:
+            expira_em = datetime.fromisoformat(str(dados["expira_em"]).replace("Z", "+00:00"))
+            if expira_em.tzinfo is not None:
+                expira_em = expira_em.replace(tzinfo=None)
+            if expira_em <= datetime.utcnow():
+                expira_em = None
+        except (TypeError, ValueError):
+            expira_em = None
+
     campanha = Campanha(
         titulo=titulo,
         descricao=mensagem,
@@ -1147,6 +1204,7 @@ def criar_publicacao_feed():
         data_inicio=date.today(),
         status="ativa",
         criador_id=current_user.id,
+        expira_em=expira_em,
     )
     db.session.add(campanha)
     try:
@@ -1156,6 +1214,9 @@ def criar_publicacao_feed():
         return resposta_erro(ERRO_INTERNO, "Erro ao publicar.", 500)
 
     realtime.emitir_evento("feed_atualizado", {"id": campanha.id, "tipo": "publicacao"})
+    realtime.emitir_evento("novo_post_feed", {"id": campanha.id, "tipo": tipo})
+    if expira_em is not None:
+        realtime.emitir_evento("status_atualizado", {"id": campanha.id, "expira_em": expira_em.isoformat()})
     push_service.notificar_usuarios(
         f"[RedeVita] {titulo}",
         mensagem[:180],
@@ -1164,7 +1225,7 @@ def criar_publicacao_feed():
     )
     registrar_log("Publicação no feed", f'"{titulo}" publicada via API v1 por {current_user.nome}')
     resposta = resposta_ok(
-        {"id": campanha.id, "titulo": campanha.titulo, "tipo": campanha.tipo, "status": campanha.status},
+        {"id": campanha.id, "titulo": campanha.titulo, "tipo": campanha.tipo, "status": campanha.status, "expira_em": expira_em.isoformat() if expira_em else None},
         "Publicação criada.",
         201,
     )
@@ -1229,6 +1290,58 @@ def denunciar_item_feed(tipo, item_id):
     )
     realtime.emitir_evento("feed_atualizado", {"id": campanha.id, "tipo": "denuncia"})
     return resposta_ok({"id": campanha.id, "denuncias": campanha.denuncias, "oculto": ocultou}, "Denúncia registrada.")
+
+
+@api_v1_bp.route("/feed/<tipo>/<int:item_id>/reagir", methods=["POST"])
+@jwt_ou_sessao_required
+def reagir_feed(tipo, item_id):
+    if tipo not in ("campanha", "publicacao"):
+        return resposta_erro(ERRO_VALIDACAO, "Apenas publicações aceitam reações.", 422)
+    campanha, erro = _obter_campanha_feed(item_id)
+    if erro:
+        return erro
+    dados = request.get_json(silent=True) or {}
+    reacao = str(dados.get("reacao", "")).strip()
+    if reacao not in ("posso_retirar", "tenho_unidade", "confirmado"):
+        return resposta_erro(ERRO_VALIDACAO, "Reação inválida.", 422)
+    existente = FeedInteracao.query.filter_by(
+        campanha_id=campanha.id, usuario_id=current_user.id, tipo="reacao"
+    ).first()
+    if existente:
+        existente.reacao = reacao
+    else:
+        db.session.add(FeedInteracao(campanha_id=campanha.id, usuario_id=current_user.id, tipo="reacao", reacao=reacao))
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao registrar reação.", 500)
+    realtime.emitir_evento("reacao_feed", {"id": campanha.id, "reacao": reacao})
+    return resposta_ok({"id": campanha.id, "reacao": reacao}, "Reação registrada.")
+
+
+@api_v1_bp.route("/feed/<tipo>/<int:item_id>/comentar", methods=["POST"])
+@jwt_ou_sessao_required
+def comentar_feed(tipo, item_id):
+    if tipo not in ("campanha", "publicacao"):
+        return resposta_erro(ERRO_VALIDACAO, "Apenas publicações aceitam comentários.", 422)
+    campanha, erro = _obter_campanha_feed(item_id)
+    if erro:
+        return erro
+    dados = request.get_json(silent=True) or {}
+    texto = sanitizar_input_string(dados.get("texto", ""), max_length=500)
+    if not texto:
+        return resposta_erro(ERRO_VALIDACAO, "Comentário vazio.", 422)
+    db.session.add(
+        FeedInteracao(campanha_id=campanha.id, usuario_id=current_user.id, tipo="comentario", texto=texto)
+    )
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao comentar.", 500)
+    realtime.emitir_evento("reacao_feed", {"id": campanha.id, "tipo": "comentario"})
+    return resposta_ok({"id": campanha.id}, "Comentário publicado.", 201)
 
 
 @api_v1_bp.route("/devices/register", methods=["POST"])

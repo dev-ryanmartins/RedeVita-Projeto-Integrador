@@ -1,9 +1,10 @@
+import math
 import queue
 import re
 from datetime import date, datetime, timedelta
 
 from flask import Blueprint, Response, request, current_app, stream_with_context
-from flask_login import logout_user
+from flask_login import current_user, logout_user
 from sqlalchemy import or_, func
 
 from app.core.api_responses import resposta_ok, resposta_erro, ERRO_VALIDACAO, ERRO_NAO_ENCONTRADO, ERRO_INTERNO
@@ -17,9 +18,12 @@ from app.core.decorators import (
 )
 from app.core.jwt_auth import jwt_ou_sessao_required, gerar_token, autenticar_requisicao, obter_usuario_do_token
 from app.core import realtime
+from app.core import push_service
 from app.core.security import criptografar_senha, verificar_senha, validar_forca_senha
 from app.database import db
 from app.extensions import limiter
+from app.models.campanha import Campanha
+from app.models.device_token import DeviceToken
 from app.models.doacao import Doacao
 from app.models.farmacia import Farmacia
 from app.models.instituicao import Instituicao
@@ -955,6 +959,193 @@ def listar_logs():
 
     query = LogAtividade.query.order_by(LogAtividade.created_at.desc())
     return _envelope_paginado(query, serializar, "logs")
+
+
+def _haversine_km(lat1, lng1, lat2, lng2):
+    raio_terra = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * raio_terra * math.asin(math.sqrt(a))
+
+
+def _coords_usuario(usuario):
+    farmacia_id = getattr(usuario, "farmacia_id", None)
+    if not farmacia_id:
+        return None, None
+    farmacia = db.session.get(Farmacia, farmacia_id)
+    if farmacia and farmacia.latitude is not None and farmacia.longitude is not None:
+        return farmacia.latitude, farmacia.longitude
+    return None, None
+
+
+def _feed_item(tipo, titulo, descricao, criado_em, status=None, autor=None, usuario=None, extra=None):
+    lat, lng = _coords_usuario(usuario) if usuario else (None, None)
+    item = {
+        "tipo": tipo,
+        "titulo": titulo,
+        "descricao": descricao,
+        "status": status,
+        "autor": autor,
+        "criado_em": criado_em.isoformat() if hasattr(criado_em, "isoformat") else None,
+        "latitude": lat,
+        "longitude": lng,
+    }
+    if extra:
+        item.update(extra)
+    return item
+
+
+@api_v1_bp.route("/feed", methods=["GET"])
+@jwt_ou_sessao_required
+def feed_publico():
+    limite = min(request.args.get("limite", 50, type=int) or 50, 100)
+    lat = request.args.get("lat", type=float)
+    lng = request.args.get("lng", type=float)
+    raio_km = request.args.get("raio_km", type=float)
+    usar_geo = lat is not None and lng is not None
+    if usar_geo and raio_km is None:
+        raio_km = 50.0
+
+    itens = []
+    campanhas = (
+        Campanha.query.filter(Campanha.status == "ativa")
+        .order_by(Campanha.created_at.desc())
+        .limit(limite)
+        .all()
+    )
+    for c in campanhas:
+        autor = db.session.get(Usuario, c.criador_id) if c.criador_id else None
+        itens.append(
+            _feed_item(
+                "campanha",
+                c.titulo,
+                c.descricao,
+                c.created_at,
+                status=c.status,
+                autor=autor.nome if autor else None,
+                usuario=autor,
+                extra={"campanha_tipo": c.tipo, "data_fim": c.data_fim.isoformat() if c.data_fim else None},
+            )
+        )
+
+    doacoes = (
+        Doacao.query.filter(Doacao.cancelado.is_(False))
+        .order_by(Doacao.data_doacao.desc())
+        .limit(limite)
+        .all()
+    )
+    for d in doacoes:
+        nome = d.medicamento.nome if d.medicamento else f"Medicamento #{d.medicamento_id}"
+        itens.append(
+            _feed_item(
+                "doacao",
+                f"Doação de {nome}",
+                f"{d.quantidade} unidade(s) doadas por {d.usuario.nome if d.usuario else 'um usuário'}.",
+                d.data_doacao,
+                status=d.status_conferencia,
+                autor=d.usuario.nome if d.usuario else None,
+                usuario=d.usuario,
+                extra={"doacao_id": d.id, "medicamento_id": d.medicamento_id, "quantidade": d.quantidade},
+            )
+        )
+
+    if usar_geo:
+        filtrados = []
+        for item in itens:
+            if item["latitude"] is None or item["longitude"] is None:
+                continue
+            distancia = _haversine_km(lat, lng, item["latitude"], item["longitude"])
+            if distancia <= raio_km:
+                item["distancia_km"] = round(distancia, 2)
+                filtrados.append(item)
+        itens = filtrados
+
+    itens.sort(key=lambda i: i["criado_em"] or "", reverse=True)
+    return resposta_ok({"itens": itens[:limite], "total": len(itens)})
+
+
+@api_v1_bp.route("/feed/publicacoes", methods=["POST"])
+@jwt_ou_sessao_required
+def criar_publicacao_feed():
+    dados = request.get_json(silent=True) or {}
+    titulo = sanitizar_input_string(dados.get("titulo", ""), max_length=200)
+    mensagem = sanitizar_input_string(dados.get("mensagem", ""), max_length=2000)
+    tipo = str(dados.get("tipo", "informativo")).strip().lower()
+    if tipo not in ("informativo", "alerta", "arrecadacao"):
+        tipo = "informativo"
+    if not titulo or not mensagem:
+        return resposta_erro(ERRO_VALIDACAO, "Título e mensagem são obrigatórios.", 422)
+
+    campanha = Campanha(
+        titulo=titulo,
+        descricao=mensagem,
+        tipo=tipo,
+        data_inicio=date.today(),
+        status="ativa",
+        criador_id=current_user.id,
+    )
+    db.session.add(campanha)
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao publicar.", 500)
+
+    realtime.emitir_evento("feed_atualizado", {"id": campanha.id, "tipo": "publicacao"})
+    push_service.notificar_usuarios(
+        f"[RedeVita] {titulo}",
+        mensagem[:180],
+        {"tipo": "feed", "campanha_id": campanha.id},
+        excluir_usuario_id=current_user.id,
+    )
+    registrar_log("Publicação no feed", f'"{titulo}" publicada via API v1 por {current_user.nome}')
+    return resposta_ok(
+        {"id": campanha.id, "titulo": campanha.titulo, "tipo": campanha.tipo, "status": campanha.status},
+        "Publicação criada.",
+        201,
+    )
+
+
+@api_v1_bp.route("/devices/register", methods=["POST"])
+@jwt_ou_sessao_required
+def registrar_device():
+    dados = request.get_json(silent=True) or {}
+    token = str(dados.get("token", "")).strip()
+    plataforma = str(dados.get("plataforma", "android")).strip().lower()
+    if not token:
+        return resposta_erro(ERRO_VALIDACAO, "Token do dispositivo é obrigatório.", 422)
+    if plataforma not in ("android", "ios", "web", "windows", "macos"):
+        plataforma = "android"
+
+    device = DeviceToken.query.filter_by(token=token).first()
+    if device:
+        device.usuario_id = current_user.id
+        device.plataforma = plataforma
+        device.ativo = True
+    else:
+        device = DeviceToken(usuario_id=current_user.id, token=token, plataforma=plataforma)
+        db.session.add(device)
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao registrar dispositivo.", 500)
+    return resposta_ok({"id": device.id}, "Dispositivo registrado.")
+
+
+@api_v1_bp.route("/devices/register", methods=["DELETE"])
+@jwt_ou_sessao_required
+def remover_device():
+    dados = request.get_json(silent=True) or {}
+    token = str(dados.get("token", "")).strip()
+    device = DeviceToken.query.filter_by(token=token, usuario_id=current_user.id).first()
+    if not device:
+        return resposta_erro(ERRO_NAO_ENCONTRADO, "Dispositivo não encontrado.", 404)
+    device.ativo = False
+    db.session.commit()
+    return resposta_ok(None, "Dispositivo removido.")
 
 
 @api_v1_bp.route("/events", methods=["GET"])

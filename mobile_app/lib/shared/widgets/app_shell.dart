@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/auth.dart';
+import '../../core/push/push_service.dart';
 import '../../core/realtime/realtime_providers.dart';
 import '../../core/realtime/realtime_service.dart';
 import '../../core/responsive.dart';
@@ -37,6 +38,7 @@ const navSections = <String, List<NavItem>>{
     NavItem('Busca', Icons.search, '/busca', 'Clínico'),
   ],
   'Comunidade': [
+    NavItem('Feed', Icons.dynamic_feed_outlined, '/feed', 'Comunidade'),
     NavItem('Campanhas', Icons.campaign_outlined, '/campanhas', 'Comunidade'),
     NavItem('Impacto Social', Icons.favorite_outline, '/impacto', 'Comunidade'),
     NavItem('Ajuda', Icons.help_outline, '/ajuda', 'Comunidade'),
@@ -69,6 +71,7 @@ class _AppShellState extends ConsumerState<AppShell> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(realtimeServiceProvider).start();
+      ref.read(pushServiceProvider).init(onEvent: () => bumpDataVersion(ref));
     });
   }
 

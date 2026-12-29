@@ -127,3 +127,10 @@ final buscaProvider = FutureProvider.autoDispose
       ? data
       : {'medicamentos': [], 'pacientes': [], 'medicos': [], 'farmacias': []};
 });
+
+final feedProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) async {
+  ref.watch(dataVersionProvider);
+  final api = ref.watch(apiClientProvider);
+  final data = await api.get('/api/v1/feed', query: {'limite': 100});
+  return data is Map<String, dynamic> ? data : <String, dynamic>{'itens': []};
+});

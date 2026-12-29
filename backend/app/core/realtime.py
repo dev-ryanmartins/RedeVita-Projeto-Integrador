@@ -49,6 +49,7 @@ def _configurar_modelos():
     from app.models.reserva_oferta import ReservaOferta
     from app.models.agendamento_entrega import AgendamentoEntrega
     from app.models.necessidade_institucional import NecessidadeInstitucional
+    from app.models.campanha import Campanha
 
     _MODELOS_EVENTOS.extend(
         [
@@ -64,6 +65,7 @@ def _configurar_modelos():
             (OfertaMedicamento, "oferta_atualizada"),
             (AgendamentoEntrega, "entrega_atualizada"),
             (NecessidadeInstitucional, "necessidade_atualizada"),
+            (Campanha, "feed_atualizado"),
             (LogAtividade, "novo_evento"),
         ]
     )

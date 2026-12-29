@@ -15,3 +15,5 @@ from app.models.reserva_oferta import ReservaOferta
 from app.models.aprovacao_farmaceutica import AprovacaoFarmaceutica
 from app.models.entrega_institucional import EntregaInstitucional
 from app.models.receita_anexo import ReceitaAnexo
+from app.models.device_token import DeviceToken
+from app.models.campanha import Campanha

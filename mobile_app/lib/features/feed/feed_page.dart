@@ -1,0 +1,220 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/api_client.dart';
+import '../../core/providers.dart';
+import '../../core/realtime/realtime_providers.dart';
+import '../../core/theme.dart';
+import '../../shared/widgets/cards.dart';
+import '../../shared/widgets/modals.dart';
+import '../../shared/widgets/states.dart';
+
+class FeedPage extends ConsumerWidget {
+  const FeedPage({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final feed = ref.watch(feedProvider);
+    return Scaffold(
+      body: Column(
+        children: [
+          PageHeader(
+            title: 'Feed Comunitário',
+            subtitle: 'Doações, campanhas e alertas da rede RedeVita',
+            actions: [
+              IconButton.filledTonal(
+                icon: const Icon(Icons.add),
+                tooltip: 'Nova publicação',
+                onPressed: () => _abrirPublicacao(context, ref),
+              ),
+            ],
+          ),
+          Expanded(child: _FeedBody(feed: feed)),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _abrirPublicacao(BuildContext context, WidgetRef ref) async {
+    final tituloCtrl = TextEditingController();
+    final msgCtrl = TextEditingController();
+    var tipo = 'informativo';
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: RedeVitaColors.bgCard,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+          child: SheetScaffold(
+            title: 'Nova publicação',
+            child: Column(
+              children: [
+                TextField(
+                  controller: tituloCtrl,
+                  style: const TextStyle(color: RedeVitaColors.textMain),
+                  decoration: const InputDecoration(labelText: 'Título'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: msgCtrl,
+                  maxLines: 4,
+                  style: const TextStyle(color: RedeVitaColors.textMain),
+                  decoration: const InputDecoration(labelText: 'Mensagem'),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: tipo,
+                  dropdownColor: RedeVitaColors.bgCard,
+                  style: const TextStyle(color: RedeVitaColors.textMain),
+                  decoration: const InputDecoration(labelText: 'Tipo'),
+                  items: const [
+                    DropdownMenuItem(value: 'informativo', child: Text('Informativo')),
+                    DropdownMenuItem(value: 'alerta', child: Text('Alerta')),
+                    DropdownMenuItem(value: 'arrecadacao', child: Text('Arrecadação')),
+                  ],
+                  onChanged: (v) => setState(() => tipo = v ?? 'informativo'),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Publicar'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await ref.read(apiClientProvider).post('/api/v1/feed/publicacoes', body: {
+        'titulo': tituloCtrl.text.trim(),
+        'mensagem': msgCtrl.text.trim(),
+        'tipo': tipo,
+      });
+      ref.invalidate(feedProvider);
+      bumpDataVersion(ref);
+      if (context.mounted) showAppSnack(context, 'Publicação criada.');
+    } catch (e) {
+      if (context.mounted) showAppSnack(context, 'Erro ao publicar: $e', error: true);
+    }
+  }
+}
+
+class _FeedBody extends ConsumerWidget {
+  final AsyncValue<Map<String, dynamic>> feed;
+
+  const _FeedBody({required this.feed});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return feed.when(
+      loading: () => const LoadingView(message: 'Carregando feed...'),
+      error: (e, _) => ErrorView(
+        message: 'Erro ao carregar feed',
+        onRetry: () => ref.invalidate(feedProvider),
+      ),
+      data: (data) {
+        final itens = (data['itens'] as List?) ?? const [];
+        if (itens.isEmpty) {
+          return const EmptyView(icon: Icons.dynamic_feed_outlined, message: 'Feed vazio. Nenhuma publicação ainda.');
+        }
+        return RefreshIndicator(
+          color: RedeVitaColors.primary,
+          onRefresh: () async => ref.invalidate(feedProvider),
+          child: ListView.separated(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            itemCount: itens.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 10),
+            itemBuilder: (_, i) => _FeedCard(item: itens[i] as Map<String, dynamic>),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _FeedCard extends StatelessWidget {
+  final Map<String, dynamic> item;
+
+  const _FeedCard({required this.item});
+
+  @override
+  Widget build(BuildContext context) {
+    final tipo = item['tipo']?.toString() ?? '';
+    final (icone, cor, rotulo) = switch (tipo) {
+      'doacao' => (Icons.volunteer_activism_outlined, RedeVitaColors.success, 'Doação'),
+      'campanha' => (Icons.campaign_outlined, RedeVitaColors.primary, 'Campanha'),
+      _ => (Icons.campaign_outlined, RedeVitaColors.warning, 'Alerta'),
+    };
+    final criado = DateTime.tryParse(item['criado_em']?.toString() ?? '');
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: RedeVitaColors.bgCard,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: RedeVitaColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icone, color: cor, size: 20),
+              const SizedBox(width: 8),
+              _Pill(texto: rotulo, cor: cor),
+              const Spacer(),
+              if (item['distancia_km'] != null)
+                Text('${item['distancia_km']} km', style: const TextStyle(color: RedeVitaColors.textMuted, fontSize: 12)),
+              if (criado != null)
+                Text(_tempoRelativo(criado), style: const TextStyle(color: RedeVitaColors.textMuted, fontSize: 12)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(item['titulo']?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+          if ((item['descricao']?.toString() ?? '').isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(item['descricao'].toString(), style: const TextStyle(color: RedeVitaColors.textMuted, fontSize: 13, height: 1.4)),
+          ],
+          if ((item['autor']?.toString() ?? '').isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text('por ${item['autor']}', style: const TextStyle(color: RedeVitaColors.textMuted, fontSize: 12)),
+          ],
+        ],
+      ),
+    );
+  }
+
+  String _tempoRelativo(DateTime dt) {
+    final diff = DateTime.now().difference(dt);
+    if (diff.inMinutes < 1) return 'agora';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}min';
+    if (diff.inHours < 24) return '${diff.inHours}h';
+    if (diff.inDays < 30) return '${diff.inDays}d';
+    return '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
+  }
+}
+
+class _Pill extends StatelessWidget {
+  final String texto;
+  final Color cor;
+
+  const _Pill({required this.texto, required this.cor});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: cor.withOpacity(0.15),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: cor.withOpacity(0.4)),
+      ),
+      child: Text(texto, style: TextStyle(color: cor, fontSize: 11, fontWeight: FontWeight.w600)),
+    );
+  }
+}

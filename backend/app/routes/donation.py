@@ -5,6 +5,7 @@ from app.models.doacao import Doacao
 from app.models.medicamento import Medicamento
 from app.models.doacao_etapa import DoacaoEtapa, TipoEtapa, OrigemEvento
 from app.database import db
+from app.core import push_service
 from app.utils.log_helper import registrar_log
 from app.core.decorators import admin_required, operador_required, equipe_clinica_required, audit_critical_action
 from app.utils.email_service import email_service
@@ -127,6 +128,13 @@ def nova_doacao():
             )
             db.session.add(etapa_inicial)
             db.session.commit()
+
+            push_service.notificar_usuarios(
+                "Nova doação no RedeVita",
+                f'{qtd} un. de "{medicamento.nome}" doadas por {current_user.nome}.',
+                {"tipo": "doacao", "medicamento_id": medicamento.id},
+                excluir_usuario_id=current_user.id,
+            )
 
             detalhe = (
                 f'{qtd} un. de "{medicamento.nome}" (Tipo: {medicamento.principio_ativo or medicamento.tarja}) '

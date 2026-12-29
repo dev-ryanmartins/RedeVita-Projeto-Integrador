@@ -6,6 +6,7 @@ import '../features/auth/login_page.dart';
 import '../features/auth/register_page.dart';
 import '../features/clinical/clinical_pages.dart';
 import '../features/dashboard/dashboard_page.dart';
+import '../features/feed/feed_page.dart';
 import '../features/inventory/inventory_page.dart';
 import '../features/map/map_page.dart';
 import '../features/modules/modules_page.dart';
@@ -35,6 +36,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(path: '/dashboard', builder: (_, __) => const DashboardPage()),
           GoRoute(path: '/inventario', builder: (_, __) => const InventoryPage()),
           GoRoute(path: '/doacoes', builder: (_, __) => const DonationsPage()),
+          GoRoute(path: '/feed', builder: (_, __) => const FeedPage()),
           GoRoute(path: '/pacientes', builder: (_, __) => const PatientsPage()),
           GoRoute(path: '/medicos', builder: (_, __) => const MedicosPage()),
           GoRoute(path: '/farmacias', builder: (_, __) => const FarmaciasPage()),

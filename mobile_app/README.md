@@ -53,3 +53,18 @@ flutter build web --release --base-href=/app/   # servido pelo Flask em /app/
 
 - **Vercel**: nenhuma obrigatória (API_BASE_URL vai no buildCommand).
 - **Railway**: `CORS_ALLOWED_ORIGINS=https://seu-app.vercel.app` (domínios exatos separados por vírgula).
+
+## Feed comunitário e notificações push (FCM)
+
+O app tem a tela **Feed** (menu Comunidade) consumindo `GET /api/v1/feed` — doações públicas, campanhas e alertas, com filtro opcional por proximidade (`lat`, `lng`, `raio_km`). Publicações são criadas via `POST /api/v1/feed/publicacoes` e disparam evento SSE + push.
+
+**Push (FCM)**: requer projeto Firebase + `flutterfire configure` no app (gera `firebase_options.dart` e configs nativas) e credenciais no backend via `FIREBASE_CREDENTIALS_JSON` ou `FIREBASE_CREDENTIALS_PATH`. Sem Firebase configurado, o app funciona normal — push é simplesmente desativado. No Windows não há FCM; o tempo real continua via SSE.
+
+## Teste multi-rede (dois dispositivos em redes diferentes)
+
+1. Suba o backend acessível publicamente (Railway) ou exponha o local (`ngrok http 5000`).
+2. Aponte os dois apps para a URL pública:
+   - Android/celular no 4G/5G: `flutter run --dart-define=API_BASE_URL=https://redevita-projeto-integrador-production.up.railway.app` (ou a URL do túnel)
+   - Windows no Wi-Fi: `flutter run -d windows --dart-define=API_BASE_URL=https://<mesma-url>`
+3. Em um dispositivo, abra **Comunidade → Feed** e toque em **+** para publicar (ou faça uma doação).
+4. No outro dispositivo o item aparece no feed instantaneamente (SSE) e, com FCM configurado, chega também como notificação push — tocar na notificação atualiza as telas.

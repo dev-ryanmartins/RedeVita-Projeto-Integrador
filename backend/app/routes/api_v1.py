@@ -1,0 +1,956 @@
+import re
+from datetime import date, datetime, timedelta
+
+from flask import Blueprint, request, current_app
+from flask_login import logout_user
+from sqlalchemy import or_, func
+
+from app.core.api_responses import resposta_ok, resposta_erro, ERRO_VALIDACAO, ERRO_NAO_ENCONTRADO, ERRO_INTERNO
+from app.core.decorators import (
+    admin_required,
+    cargo_permitido,
+    cargo_required,
+    equipe_clinica_required,
+    farmaceutico_required,
+    medico_required,
+)
+from app.core.jwt_auth import jwt_ou_sessao_required, gerar_token, autenticar_requisicao
+from app.core.security import criptografar_senha, verificar_senha, validar_forca_senha
+from app.database import db
+from app.extensions import limiter
+from app.models.doacao import Doacao
+from app.models.farmacia import Farmacia
+from app.models.instituicao import Instituicao
+from app.models.log_atividade import LogAtividade
+from app.models.medicamento import Medicamento
+from app.models.medico import Medico
+from app.models.paciente import Paciente
+from app.models.receita import Receita
+from app.models.reserva_oferta import ReservaOferta, StatusReserva
+from app.models.oferta_medicamento import OfertaMedicamento
+from app.models.aprovacao_farmaceutica import AprovacaoFarmaceutica, StatusAprovacao
+from app.models.recuperacao_senha import RecuperacaoSenha
+from app.models.usuario import Usuario
+from app.schemas.med_schema import validar_entrada_medicamento
+from app.services.triagem_service import TriagemMedicamentoService, TriagemError, TARJAS_VALIDAS
+from app.utils.document_validation import validar_cpf
+from app.utils.log_helper import registrar_log
+from app.utils.sanitize import limpar
+from app.utils.semaforo import calcular_status_semaforo
+from app.utils.validators import sanitizar_input_string
+
+api_v1_bp = Blueprint("api_v1", __name__, url_prefix="/api/v1")
+
+CARGOS_CLINICA = ("Admin", "Operador", "Farmacêutico", "Médico")
+
+
+def _paginacao():
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        limit = max(1, min(100, int(request.args.get("limit", 20))))
+    except (ValueError, TypeError):
+        page, limit = 1, 20
+    return page, limit
+
+
+def _envelope_paginado(query, serializador, chave):
+    page, limit = _paginacao()
+    paginado = query.paginate(page=page, per_page=limit, error_out=False)
+    return resposta_ok(
+        {
+            chave: [serializador(i) for i in paginado.items],
+            "total": paginado.total,
+            "pages": paginado.pages,
+            "current_page": page,
+            "per_page": limit,
+            "has_next": paginado.has_next,
+            "has_prev": paginado.has_prev,
+        }
+    )
+
+
+def _usuario_json(u):
+    return {
+        "id": u.id,
+        "nome": u.nome,
+        "cpf": u.cpf,
+        "email": u.email,
+        "cargo": u.cargo,
+        "ativo": u.ativo is not False,
+        "farmacia_id": u.farmacia_id,
+        "instituicao_id": u.instituicao_id,
+    }
+
+
+def _medicamento_json(m):
+    return {
+        "id": m.id,
+        "nome": m.nome,
+        "lote": m.lote,
+        "data_validade": m.data_validade.isoformat() if m.data_validade else None,
+        "data_validade_fmt": m.data_validade.strftime("%d/%m/%Y") if m.data_validade else "—",
+        "quantidade": m.quantidade,
+        "status_semaforo": m.status_semaforo,
+        "semforo": {0: "SEGURO", 1: "ATENÇÃO", 2: "VENCIDO"}.get(m.status_semaforo, "—"),
+        "tarja": m.tarja or "Sem Tarja",
+        "principio_ativo": m.principio_ativo,
+        "uso_continuo": bool(m.uso_continuo),
+        "controlado": bool(m.controlado),
+        "tipo_receita_requerida": m.tipo_receita_requerida,
+    }
+
+
+def _farmacia_json(f):
+    return {
+        "id": f.id,
+        "nome": f.nome_fantasia,
+        "razao_social": f.razao_social,
+        "cnpj": f.cnpj,
+        "endereco": f.endereco,
+        "responsavel": f.responsavel,
+        "latitude": f.latitude,
+        "longitude": f.longitude,
+    }
+
+
+def _instituicao_json(i):
+    return {
+        "id": i.id,
+        "nome": i.nome,
+        "cnpj": i.cnpj,
+        "endereco": i.endereco,
+        "responsavel": i.responsavel,
+        "telefone": i.telefone,
+        "email": i.email,
+        "ativo": bool(i.ativo),
+    }
+
+
+def _paciente_json(p):
+    return {
+        "id": p.id,
+        "nome": p.nome,
+        "cpf": p.cpf,
+        "data_nascimento": p.data_nascimento.isoformat() if p.data_nascimento else None,
+        "endereco": p.endereco,
+        "telefone": p.telefone,
+        "email": p.email,
+    }
+
+
+def _medico_json(m):
+    return {
+        "id": m.id,
+        "nome": m.nome,
+        "crm": m.crm,
+        "especialidade": m.especialidade,
+        "contato": m.contato,
+    }
+
+
+def _receita_json(r):
+    return {
+        "id": r.id,
+        "paciente": _paciente_json(r.paciente) if r.paciente else None,
+        "medico": _medico_json(r.medico) if r.medico else None,
+        "medicamento": _medicamento_json(r.medicamento) if r.medicamento else None,
+        "observacoes": r.observacoes,
+        "tipo_receita": r.tipo_receita,
+        "status": r.status,
+        "data_emissao": r.data_emissao.isoformat() if r.data_emissao else None,
+        "dispensada_em": r.dispensada_em.isoformat() if r.dispensada_em else None,
+        "dispensada_por": r.dispensada_por.nome if r.dispensada_por else None,
+    }
+
+
+def _reserva_json(r):
+    oferta = r.oferta
+    return {
+        "id": r.id,
+        "oferta_id": r.oferta_id,
+        "instituicao": _instituicao_json(r.instituicao) if r.instituicao else None,
+        "quantidade_reservada": r.quantidade_reservada,
+        "status": r.status,
+        "observacoes": r.observacoes,
+        "criado_em": r.criado_em.isoformat() if r.criado_em else None,
+        "medicamento": _medicamento_json(oferta.medicamento) if oferta and oferta.medicamento else None,
+        "farmacia_id": oferta.farmacia_id if oferta else None,
+    }
+
+
+@api_v1_bp.route("/auth/login", methods=["POST"])
+@limiter.limit("10 per minute", methods=["POST"])
+def login():
+    dados = request.get_json(silent=True) or {}
+    cpf_raw = limpar(str(dados.get("cpf", "")), max_len=20)
+    cpf = "".join(filter(str.isdigit, cpf_raw))
+    senha = limpar(str(dados.get("senha", "")), max_len=128)
+
+    if not cpf or not senha:
+        return resposta_erro(ERRO_VALIDACAO, "CPF e senha são obrigatórios.", 422)
+
+    usuario = Usuario.query.filter_by(cpf=cpf).first()
+    if not usuario or not verificar_senha(usuario.senha, senha):
+        registrar_log("Login API v1 Falhou", f"Tentativa inválida (CPF: {cpf[:3]}***)")
+        return resposta_erro("UNAUTHORIZED", "CPF ou senha incorretos.", 401)
+
+    if usuario.ativo is False:
+        return resposta_erro("FORBIDDEN", "Conta desativada.", 403)
+
+    token = gerar_token(usuario)
+    registrar_log("Login API v1", f'Usuário "{usuario.nome}" autenticado via JWT v1')
+    return resposta_ok({"token": token, "usuario": _usuario_json(usuario)}, "Login realizado.")
+
+
+@api_v1_bp.route("/auth/register", methods=["POST"])
+@limiter.limit("5 per minute", methods=["POST"])
+def register():
+    dados = request.get_json(silent=True) or {}
+    nome = sanitizar_input_string(str(dados.get("nome", "")), max_length=150)
+    cpf_raw = limpar(str(dados.get("cpf", "")), max_len=20)
+    cpf = "".join(filter(str.isdigit, cpf_raw))
+    email = limpar(str(dados.get("email", "")), max_len=150)
+    senha = limpar(str(dados.get("senha", "")), max_len=128)
+    confirmar = limpar(str(dados.get("confirmar_senha", "")), max_len=128)
+
+    if not nome or not cpf or not senha:
+        return resposta_erro(ERRO_VALIDACAO, "Preencha todos os campos obrigatórios.", 422)
+    if not validar_cpf(cpf):
+        return resposta_erro(ERRO_VALIDACAO, "CPF inválido.", 422)
+    senha_valida, senha_msg = validar_forca_senha(senha)
+    if not senha_valida:
+        return resposta_erro(ERRO_VALIDACAO, senha_msg, 422)
+    if senha != confirmar:
+        return resposta_erro(ERRO_VALIDACAO, "As senhas não coincidem.", 422)
+    if Usuario.query.filter_by(cpf=cpf).first():
+        return resposta_erro("CONFLICT", "Este CPF já está cadastrado.", 409)
+    if email and Usuario.query.filter_by(email=email).first():
+        return resposta_erro("CONFLICT", "Este e-mail já está cadastrado.", 409)
+
+    try:
+        usuario = Usuario(
+            nome=nome,
+            cpf=cpf,
+            email=email or None,
+            senha=criptografar_senha(senha),
+            cargo="Voluntário",
+            ativo=True,
+        )
+        db.session.add(usuario)
+        db.session.commit()
+        registrar_log("Cadastro API v1", f'Novo usuário "{nome}" cadastrado via API')
+        return resposta_ok(_usuario_json(usuario), "Cadastro realizado.", 201)
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao realizar cadastro.", 500)
+
+
+@api_v1_bp.route("/auth/me", methods=["GET"])
+@jwt_ou_sessao_required
+def me():
+    usuario = autenticar_requisicao()
+    return resposta_ok(_usuario_json(usuario))
+
+
+@api_v1_bp.route("/auth/logout", methods=["POST"])
+@jwt_ou_sessao_required
+def logout():
+    logout_user()
+    return resposta_ok(mensagem="Logout realizado.")
+
+
+@api_v1_bp.route("/auth/recover-password", methods=["POST"])
+@limiter.limit("5 per minute; 20 per hour", methods=["POST"])
+def recover_password():
+    dados = request.get_json(silent=True) or {}
+    identificador = limpar(str(dados.get("identificador", "") or dados.get("email", "")), max_len=150)
+    clean_cpf = "".join(filter(str.isdigit, identificador))
+
+    usuario = None
+    if "@" in identificador:
+        usuario = Usuario.query.filter(Usuario.email.ilike(identificador.strip())).first()
+    elif len(clean_cpf) == 11:
+        usuario = Usuario.query.filter_by(cpf=clean_cpf).first()
+    if not usuario and identificador:
+        usuario = Usuario.query.filter(
+            or_(
+                Usuario.email.ilike(identificador.strip()),
+                Usuario.cpf == identificador.strip(),
+                Usuario.cpf == clean_cpf,
+            )
+        ).first()
+
+    resposta = {"mensagem": "Se o e-mail ou CPF estiver cadastrado, você receberá instruções de recuperação."}
+    if usuario:
+        existente = RecuperacaoSenha.query.filter(
+            RecuperacaoSenha.usuario_id == usuario.id,
+            RecuperacaoSenha.usado_em == None,
+            RecuperacaoSenha.expira_em > datetime.utcnow(),
+        ).first()
+        if not existente:
+            recuperacao = RecuperacaoSenha.criar_token(
+                usuario_id=usuario.id, ip_origem=request.remote_addr, expiracao_minutos=15, max_tentativas=5
+            )
+            registrar_log("Recuperação de Senha API v1", f'Token gerado para "{usuario.nome}"')
+            if current_app.config.get("ENV") != "production":
+                resposta["token_desenvolvimento"] = recuperacao.token
+    return resposta_ok(resposta)
+
+
+@api_v1_bp.route("/dashboard", methods=["GET"])
+@jwt_ou_sessao_required
+def dashboard():
+    hoje = date.today()
+    em_30_dias = hoje + timedelta(days=30)
+    try:
+        vencidos = Medicamento.query.filter(Medicamento.data_validade < hoje).count()
+    except Exception:
+        vencidos = 0
+    try:
+        atencao = Medicamento.query.filter(
+            Medicamento.data_validade >= hoje, Medicamento.data_validade <= em_30_dias
+        ).count()
+    except Exception:
+        atencao = 0
+    try:
+        unidades_estoque = db.session.query(func.coalesce(func.sum(Medicamento.quantidade), 0)).scalar() or 0
+    except Exception:
+        unidades_estoque = 0
+    try:
+        controlados = Medicamento.query.filter(Medicamento.controlado == True).count()
+    except Exception:
+        controlados = 0
+    try:
+        receitas_pendentes = Receita.query.filter_by(status="pendente").count()
+    except Exception:
+        receitas_pendentes = 0
+    try:
+        reservas_pendentes = ReservaOferta.query.filter_by(status=StatusReserva.RESERVADA.value).count()
+    except Exception:
+        reservas_pendentes = 0
+
+    return resposta_ok(
+        {
+            "medicamentos": Medicamento.query.count(),
+            "vencidos": vencidos,
+            "atencao": atencao,
+            "unidades_estoque": int(unidades_estoque),
+            "controlados": controlados,
+            "doacoes": Doacao.query.count(),
+            "pacientes": Paciente.query.count(),
+            "medicos": Medico.query.count(),
+            "farmacias": Farmacia.query.count(),
+            "instituicoes": Instituicao.query.filter_by(ativo=True).count(),
+            "receitas_pendentes": receitas_pendentes,
+            "reservas_pendentes": reservas_pendentes,
+        }
+    )
+
+
+@api_v1_bp.route("/inventario", methods=["GET"])
+@jwt_ou_sessao_required
+def listar_inventario():
+    page, limit, sort_by, sort_order, search = 1, 20, "id", "desc", ""
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        limit = max(1, min(100, int(request.args.get("limit", 20))))
+        sort_by = request.args.get("sort_by", "id")
+        sort_order = request.args.get("sort_order", "desc")
+        search = request.args.get("search", "").strip()
+    except (ValueError, TypeError):
+        pass
+
+    query = Medicamento.query
+    tarja = request.args.get("tarja", "").strip()
+    if tarja:
+        query = query.filter(Medicamento.tarja == tarja)
+    semaforo = request.args.get("semaforo", "").strip()
+    if semaforo.isdigit():
+        query = query.filter(Medicamento.status_semaforo == int(semaforo))
+    if search:
+        query = query.filter(
+            or_(
+                Medicamento.nome.ilike(f"%{search}%"),
+                Medicamento.principio_ativo.ilike(f"%{search}%"),
+                Medicamento.lote.ilike(f"%{search}%"),
+            )
+        )
+    coluna = getattr(Medicamento, sort_by, Medicamento.id)
+    query = query.order_by(coluna.asc() if sort_order == "asc" else coluna.desc())
+    return _envelope_paginado(query, _medicamento_json, "medicamentos")
+
+
+@api_v1_bp.route("/inventario", methods=["POST"])
+@jwt_ou_sessao_required
+@farmaceutico_required
+def criar_medicamento():
+    dados = request.get_json(silent=True) or {}
+    campos = {
+        "nome": str(dados.get("nome", "")).strip(),
+        "lote": str(dados.get("lote", "")).strip(),
+        "data_validade": str(dados.get("data_validade", "")).strip(),
+        "quantidade": str(dados.get("quantidade", "")).strip(),
+    }
+    valido, erros = validar_entrada_medicamento(campos)
+    if not valido:
+        return resposta_erro(ERRO_VALIDACAO, "Dados inválidos.", 422, detalhes=erros)
+
+    tarja = str(dados.get("tarja", "Sem Tarja")).strip()
+    if tarja not in TARJAS_VALIDAS:
+        tarja = "Sem Tarja"
+
+    try:
+        data_dt = datetime.strptime(campos["data_validade"], "%Y-%m-%d").date()
+        med = Medicamento(
+            nome=campos["nome"],
+            lote=campos["lote"],
+            data_validade=data_dt,
+            quantidade=int(campos["quantidade"]),
+            status_semaforo=calcular_status_semaforo(data_dt),
+            tarja=tarja,
+            principio_ativo=dados.get("principio_ativo") or None,
+            uso_continuo=bool(dados.get("uso_continuo")),
+            controlado=bool(dados.get("controlado")),
+            referencia_id=dados.get("referencia_id"),
+        )
+        db.session.add(med)
+        db.session.commit()
+        registrar_log("Novo Medicamento API v1", f'"{med.nome}" cadastrado via API v1')
+        return resposta_ok(_medicamento_json(med), "Medicamento cadastrado.", 201)
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao cadastrar medicamento.", 500)
+
+
+@api_v1_bp.route("/inventario/<int:med_id>", methods=["GET"])
+@jwt_ou_sessao_required
+def detalhe_medicamento(med_id):
+    med = db.session.get(Medicamento, med_id)
+    if not med:
+        return resposta_erro(ERRO_NAO_ENCONTRADO, "Medicamento não encontrado.", 404)
+    dados = _medicamento_json(med)
+    dados["created_at"] = med.created_at.isoformat() if getattr(med, "created_at", None) else None
+    return resposta_ok(dados)
+
+
+@api_v1_bp.route("/inventario/<int:med_id>", methods=["DELETE"])
+@jwt_ou_sessao_required
+@admin_required
+def excluir_medicamento(med_id):
+    med = db.session.get(Medicamento, med_id)
+    if not med:
+        return resposta_erro(ERRO_NAO_ENCONTRADO, "Medicamento não encontrado.", 404)
+    try:
+        nome = med.nome
+        db.session.delete(med)
+        db.session.commit()
+        registrar_log("Exclusão de Medicamento API v1", f'"{nome}" removido via API v1')
+        return resposta_ok(mensagem=f'Medicamento "{nome}" removido.')
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao remover medicamento.", 500)
+
+
+@api_v1_bp.route("/medicamentos/buscar", methods=["GET"])
+@jwt_ou_sessao_required
+@equipe_clinica_required
+def buscar_medicamentos():
+    termo = request.args.get("q", "").strip()
+    if len(termo) < 2:
+        return resposta_ok([])
+    internos = Medicamento.query.filter(Medicamento.nome.ilike(f"%{termo}%")).limit(10).all()
+    return resposta_ok(
+        [
+            {
+                "id": m.id,
+                "nome": m.nome,
+                "principio_ativo": m.principio_ativo or "",
+                "tarja": m.tarja or "Sem Tarja",
+                "quantidade": m.quantidade,
+                "fonte": "Interno",
+            }
+            for m in internos
+        ]
+    )
+
+
+@api_v1_bp.route("/triagem", methods=["POST"])
+@jwt_ou_sessao_required
+@cargo_required("Admin", "Operador", "Farmacêutico")
+def triagem():
+    dados = request.get_json(silent=True) or {}
+    try:
+        medicamento, aviso = TriagemMedicamentoService.processar_triagem(
+            nome=str(dados.get("nome", "")).strip(),
+            lote=str(dados.get("lote", "")).strip(),
+            data_validade_str=str(dados.get("data_validade", "")).strip(),
+            quantidade_str=str(dados.get("quantidade", "")).strip(),
+            tarja=str(dados.get("tarja", "Sem Tarja")).strip(),
+            principio_ativo=dados.get("principio_ativo"),
+            doador=str(dados.get("doador", "")).strip() or "Não informado",
+            observacoes=dados.get("observacoes"),
+        )
+        db.session.add(medicamento)
+        db.session.commit()
+        registrar_log("Triagem API v1", f'"{medicamento.nome}" recebido via API v1')
+        return resposta_ok(_medicamento_json(medicamento), aviso, 201)
+    except TriagemError as e:
+        return resposta_erro(ERRO_VALIDACAO, e.mensagem, 422)
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao registrar medicamento.", 500)
+
+
+@api_v1_bp.route("/doacoes", methods=["GET"])
+@jwt_ou_sessao_required
+def listar_doacoes():
+    def serializar(d):
+        return {
+            "id": d.id,
+            "medicamento": d.medicamento.nome if d.medicamento else "—",
+            "quantidade": d.quantidade,
+            "peso_gramas": d.peso_gramas,
+            "status_conferencia": d.status_conferencia,
+            "cancelado": bool(d.cancelado),
+            "data": d.data_doacao.strftime("%d/%m/%Y %H:%M") if d.data_doacao else "—",
+            "usuario": d.usuario.nome if d.usuario else "—",
+        }
+
+    query = Doacao.query.order_by(Doacao.data_doacao.desc())
+    return _envelope_paginado(query, serializar, "doacoes")
+
+
+@api_v1_bp.route("/pacientes", methods=["GET"])
+@jwt_ou_sessao_required
+def listar_pacientes():
+    query = Paciente.query.order_by(Paciente.nome)
+    search = request.args.get("search", "").strip()
+    if search:
+        query = query.filter(
+            or_(Paciente.nome.ilike(f"%{search}%"), Paciente.cpf.ilike(f"%{search}%"))
+        )
+    return _envelope_paginado(query, _paciente_json, "pacientes")
+
+
+@api_v1_bp.route("/pacientes", methods=["POST"])
+@jwt_ou_sessao_required
+@cargo_required("Admin", "Médico", "Operador", "Farmacêutico")
+def criar_paciente():
+    dados = request.get_json(silent=True) or {}
+    nome = sanitizar_input_string(str(dados.get("nome", "")), max_length=150)
+    cpf_raw = limpar(str(dados.get("cpf", "")), max_len=20)
+    cpf = "".join(filter(str.isdigit, cpf_raw))
+
+    if not nome or not cpf:
+        return resposta_erro(ERRO_VALIDACAO, "Nome e CPF são obrigatórios.", 422)
+    if not validar_cpf(cpf):
+        return resposta_erro(ERRO_VALIDACAO, "CPF inválido.", 422)
+    if Paciente.query.filter_by(cpf=cpf).first():
+        return resposta_erro("CONFLICT", "CPF já cadastrado.", 409)
+
+    data_nasc = None
+    try:
+        data_nasc = datetime.strptime(str(dados.get("data_nascimento", "")), "%Y-%m-%d").date()
+    except (ValueError, TypeError):
+        return resposta_erro(ERRO_VALIDACAO, "Data de nascimento inválida (YYYY-MM-DD).", 422)
+
+    try:
+        paciente = Paciente(
+            nome=nome,
+            cpf=cpf,
+            data_nascimento=data_nasc,
+            endereco=limpar(str(dados.get("endereco", "")), max_len=255) or None,
+            telefone=limpar(str(dados.get("telefone", "")), max_len=20) or None,
+            email=limpar(str(dados.get("email", "")), max_len=150) or None,
+        )
+        db.session.add(paciente)
+        db.session.commit()
+        registrar_log("Novo Paciente API v1", f'"{nome}" cadastrado via API')
+        return resposta_ok(_paciente_json(paciente), "Paciente cadastrado.", 201)
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao cadastrar paciente.", 500)
+
+
+@api_v1_bp.route("/pacientes/<int:pid>", methods=["GET"])
+@jwt_ou_sessao_required
+def detalhe_paciente(pid):
+    paciente = db.session.get(Paciente, pid)
+    if not paciente:
+        return resposta_erro(ERRO_NAO_ENCONTRADO, "Paciente não encontrado.", 404)
+    return resposta_ok(_paciente_json(paciente))
+
+
+@api_v1_bp.route("/medicos", methods=["GET"])
+@jwt_ou_sessao_required
+def listar_medicos():
+    query = Medico.query.order_by(Medico.nome)
+    return _envelope_paginado(query, _medico_json, "medicos")
+
+
+@api_v1_bp.route("/medicos", methods=["POST"])
+@jwt_ou_sessao_required
+@medico_required
+def criar_medico():
+    dados = request.get_json(silent=True) or {}
+    nome = sanitizar_input_string(str(dados.get("nome", "")), max_length=150)
+    crm = limpar(str(dados.get("crm", "")), max_len=30)
+    especialidade = sanitizar_input_string(str(dados.get("especialidade", "")), max_length=100)
+
+    if not nome or not crm or not especialidade:
+        return resposta_erro(ERRO_VALIDACAO, "Nome, CRM e especialidade são obrigatórios.", 422)
+    if Medico.query.filter_by(crm=crm).first():
+        return resposta_erro("CONFLICT", "CRM já cadastrado.", 409)
+
+    try:
+        medico = Medico(
+            nome=nome,
+            crm=crm,
+            especialidade=especialidade,
+            contato=limpar(str(dados.get("contato", "")), max_len=30) or None,
+        )
+        db.session.add(medico)
+        db.session.commit()
+        registrar_log("Novo Médico API v1", f'"{nome}" (CRM {crm}) cadastrado via API')
+        return resposta_ok(_medico_json(medico), "Médico cadastrado.", 201)
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao cadastrar médico.", 500)
+
+
+@api_v1_bp.route("/farmacias", methods=["GET"])
+@jwt_ou_sessao_required
+def listar_farmacias_v1():
+    query = Farmacia.query.order_by(Farmacia.nome_fantasia)
+    search = request.args.get("search", "").strip()
+    if search:
+        query = query.filter(
+            or_(
+                Farmacia.nome_fantasia.ilike(f"%{search}%"),
+                Farmacia.razao_social.ilike(f"%{search}%"),
+                Farmacia.endereco.ilike(f"%{search}%"),
+            )
+        )
+    return _envelope_paginado(query, _farmacia_json, "farmacias")
+
+
+@api_v1_bp.route("/farmacias", methods=["POST"])
+@jwt_ou_sessao_required
+@admin_required
+def criar_farmacia():
+    dados = request.get_json(silent=True) or {}
+    nome = sanitizar_input_string(str(dados.get("nome_fantasia", "") or dados.get("nome", "")), max_length=150)
+    cnpj = "".join(filter(str.isdigit, str(dados.get("cnpj", ""))))
+    endereco = sanitizar_input_string(str(dados.get("endereco", "")), max_length=255)
+    responsavel = sanitizar_input_string(str(dados.get("responsavel", "")), max_length=150)
+
+    if not nome or not cnpj or not endereco or not responsavel:
+        return resposta_erro(ERRO_VALIDACAO, "Nome, CNPJ, endereço e responsável são obrigatórios.", 422)
+    if Farmacia.query.filter_by(cnpj=cnpj).first():
+        return resposta_erro("CONFLICT", "CNPJ já cadastrado.", 409)
+
+    try:
+        farmacia = Farmacia(
+            nome_fantasia=nome,
+            razao_social=limpar(str(dados.get("razao_social", "")), max_len=200) or None,
+            cnpj=cnpj,
+            endereco=endereco,
+            responsavel=responsavel,
+            latitude=dados.get("latitude"),
+            longitude=dados.get("longitude"),
+        )
+        db.session.add(farmacia)
+        db.session.commit()
+        registrar_log("Nova Farmácia API v1", f'"{nome}" cadastrada via API')
+        return resposta_ok(_farmacia_json(farmacia), "Farmácia cadastrada.", 201)
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao cadastrar farmácia.", 500)
+
+
+@api_v1_bp.route("/instituicoes", methods=["GET"])
+@jwt_ou_sessao_required
+def listar_instituicoes():
+    query = Instituicao.query.filter_by(ativo=True).order_by(Instituicao.nome)
+    return _envelope_paginado(query, _instituicao_json, "instituicoes")
+
+
+@api_v1_bp.route("/prescricoes", methods=["GET"])
+@jwt_ou_sessao_required
+@cargo_required("Admin", "Médico", "Farmacêutico", "Operador")
+def listar_prescricoes():
+    query = (
+        Receita.query.order_by(Receita.data_emissao.desc())
+    )
+    status = request.args.get("status", "").strip()
+    if status:
+        query = query.filter(Receita.status == status)
+    return resposta_ok(
+        {
+            "prescricoes": [_receita_json(r) for r in query.limit(200).all()],
+            "total": query.count(),
+        }
+    )
+
+
+@api_v1_bp.route("/prescricoes", methods=["POST"])
+@jwt_ou_sessao_required
+@medico_required
+def criar_prescricao():
+    dados = request.get_json(silent=True) or {}
+    paciente_id = dados.get("paciente_id", type=int)
+    medico_id = dados.get("medico_id", type=int)
+    medicamento_id = dados.get("medicamento_id", type=int) or None
+    observacoes = limpar(str(dados.get("observacoes", "")), max_len=1000)
+    tipo_receita = limpar(str(dados.get("tipo_receita", "")), max_len=60) or None
+
+    if not paciente_id or not medico_id:
+        return resposta_erro(ERRO_VALIDACAO, "Selecione o paciente e o médico.", 422)
+    paciente = db.session.get(Paciente, paciente_id)
+    medico = db.session.get(Medico, medico_id)
+    if not paciente or not medico:
+        return resposta_erro(ERRO_NAO_ENCONTRADO, "Paciente ou médico não encontrado.", 404)
+
+    if medicamento_id:
+        med = db.session.get(Medicamento, medicamento_id)
+        if med and med.controlado and not tipo_receita:
+            return resposta_erro(
+                ERRO_VALIDACAO,
+                f'"{med.nome}" é controlado (Portaria 344). O tipo de receita especial é obrigatório.',
+                422,
+            )
+
+    try:
+        receita = Receita(
+            paciente_id=paciente_id,
+            medico_id=medico_id,
+            medicamento_id=medicamento_id,
+            observacoes=observacoes or None,
+            tipo_receita=tipo_receita,
+            status="pendente",
+        )
+        db.session.add(receita)
+        db.session.commit()
+        registrar_log(
+            "Prescrição API v1",
+            f'Receita #{receita.id} emitida por "{medico.nome}" para "{paciente.nome}"',
+        )
+        return resposta_ok(_receita_json(receita), "Prescrição emitida.", 201)
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao emitir prescrição.", 500)
+
+
+@api_v1_bp.route("/prescricoes/<int:rid>/dispensar", methods=["POST"])
+@jwt_ou_sessao_required
+@farmaceutico_required
+def dispensar_prescricao(rid):
+    receita = db.session.get(Receita, rid)
+    if not receita:
+        return resposta_erro(ERRO_NAO_ENCONTRADO, "Receita não encontrada.", 404)
+    if receita.status == "dispensada":
+        return resposta_erro("CONFLICT", "Esta receita já foi dispensada.", 409)
+
+    if receita.medicamento and receita.medicamento.controlado:
+        if not receita.tipo_receita:
+            return resposta_erro(
+                ERRO_VALIDACAO,
+                "Medicamento controlado (Portaria 344) exige tipo de receita especial.",
+                422,
+            )
+        crm = receita.medico.crm if receita.medico else ""
+        if not crm or len(re.sub(r"\D", "", crm)) < 4:
+            return resposta_erro(ERRO_VALIDACAO, "CRM do médico prescriptor inválido.", 422)
+
+    try:
+        usuario = autenticar_requisicao()
+        receita.status = "dispensada"
+        receita.dispensada_em = datetime.utcnow()
+        receita.dispensada_por_id = usuario.id
+        db.session.commit()
+        registrar_log(
+            "Dispensação API v1",
+            f'Receita #{receita.id} dispensada por "{usuario.nome}"',
+        )
+        return resposta_ok(_receita_json(receita), "Receita dispensada.")
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao dispensar receita.", 500)
+
+
+@api_v1_bp.route("/reservas", methods=["GET"])
+@jwt_ou_sessao_required
+@cargo_required(*CARGOS_CLINICA)
+def listar_reservas_v1():
+    query = ReservaOferta.query.order_by(ReservaOferta.criado_em.desc())
+    status = request.args.get("status", "").strip()
+    if status:
+        query = query.filter(ReservaOferta.status == status)
+    return resposta_ok(
+        {
+            "reservas": [_reserva_json(r) for r in query.limit(300).all()],
+            "total": query.count(),
+        }
+    )
+
+
+def _verificar_permissao_reserva(reserva):
+    usuario = autenticar_requisicao()
+    if cargo_permitido(usuario.cargo, ("Admin",)):
+        return usuario, None
+    if not cargo_permitido(usuario.cargo, ("Admin", "Farmacêutico")):
+        return usuario, resposta_erro("FORBIDDEN", "Apenas farmacêuticos ou administradores.", 403)
+    if usuario.farmacia_id != reserva.oferta.farmacia_id:
+        return usuario, resposta_erro("FORBIDDEN", "Reserva de outra farmácia.", 403)
+    return usuario, None
+
+
+@api_v1_bp.route("/reservas/<int:rid>/aprovar", methods=["POST"])
+@jwt_ou_sessao_required
+def aprovar_reserva(rid):
+    reserva = db.session.get(ReservaOferta, rid)
+    if not reserva:
+        return resposta_erro(ERRO_NAO_ENCONTRADO, "Reserva não encontrada.", 404)
+    usuario, erro = _verificar_permissao_reserva(reserva)
+    if erro:
+        return erro
+    if reserva.status != StatusReserva.RESERVADA.value:
+        return resposta_erro("CONFLICT", "Reserva não está em status Reservada.", 409)
+
+    from app.models.receita_anexo import ReceitaAnexo
+
+    if reserva.oferta.medicamento.controlado:
+        if not ReceitaAnexo.query.filter_by(reserva_id=reserva.id).first():
+            return resposta_erro(
+                ERRO_VALIDACAO,
+                "Medicamento controlado exige receita digitalizada anexada antes da aprovação.",
+                422,
+            )
+
+    try:
+        dados = request.get_json(silent=True) or {}
+        aprovacao = AprovacaoFarmaceutica(
+            reserva_id=reserva.id,
+            usuario_id=usuario.id,
+            status=StatusAprovacao.APROVADA.value,
+            observacoes=limpar(str(dados.get("observacoes", "")), max_len=500) or None,
+        )
+        db.session.add(aprovacao)
+        if not reserva.aprovar() or not reserva.oferta.aprovar():
+            db.session.rollback()
+            return resposta_erro("CONFLICT", "Erro ao aprovar reserva.", 409)
+        db.session.commit()
+        registrar_log("Aprovação Farmacêutica API v1", f"Reserva {reserva.id} aprovada por {usuario.nome}")
+        return resposta_ok(_reserva_json(reserva), "Reserva aprovada.")
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao aprovar reserva.", 500)
+
+
+@api_v1_bp.route("/reservas/<int:rid>/rejeitar", methods=["POST"])
+@jwt_ou_sessao_required
+def rejeitar_reserva_v1(rid):
+    reserva = db.session.get(ReservaOferta, rid)
+    if not reserva:
+        return resposta_erro(ERRO_NAO_ENCONTRADO, "Reserva não encontrada.", 404)
+    usuario, erro = _verificar_permissao_reserva(reserva)
+    if erro:
+        return erro
+    if reserva.status not in [StatusReserva.RESERVADA.value, StatusReserva.APROVADA.value]:
+        return resposta_erro("CONFLICT", "Reserva não pode ser rejeitada no status atual.", 409)
+
+    try:
+        dados = request.get_json(silent=True) or {}
+        motivo = limpar(str(dados.get("motivo", "")), max_len=500)
+        aprovacao = AprovacaoFarmaceutica(
+            reserva_id=reserva.id,
+            usuario_id=usuario.id,
+            status=StatusAprovacao.REJEITADA.value,
+            observacoes=motivo or None,
+        )
+        db.session.add(aprovacao)
+        if not reserva.rejeitar(usuario.id, motivo):
+            db.session.rollback()
+            return resposta_erro("CONFLICT", "Erro ao rejeitar reserva.", 409)
+        if reserva.oferta:
+            OfertaMedicamento.liberar_reserva_atomico(db.session, reserva.oferta.id, reserva.quantidade_reservada)
+        db.session.commit()
+        registrar_log("Rejeição Farmacêutica API v1", f"Reserva {reserva.id} rejeitada por {usuario.nome}")
+        return resposta_ok(_reserva_json(reserva), "Reserva rejeitada.")
+    except Exception:
+        db.session.rollback()
+        return resposta_erro(ERRO_INTERNO, "Erro ao rejeitar reserva.", 500)
+
+
+@api_v1_bp.route("/mapa/estabelecimentos", methods=["GET"])
+@jwt_ou_sessao_required
+def mapa_estabelecimentos():
+    farmacias = Farmacia.query.filter(Farmacia.latitude.isnot(None), Farmacia.longitude.isnot(None)).all()
+    pontos = [
+        {
+            "id": f.id,
+            "nome": f.nome_fantasia,
+            "tipo": "farmacia",
+            "endereco": f.endereco,
+            "latitude": f.latitude,
+            "longitude": f.longitude,
+            "parceiro": True,
+        }
+        for f in farmacias
+    ]
+    return resposta_ok({"pontos": pontos, "total": len(pontos)})
+
+
+@api_v1_bp.route("/busca", methods=["GET"])
+@jwt_ou_sessao_required
+def busca_global():
+    termo = request.args.get("q", "").strip()
+    if len(termo) < 2:
+        return resposta_ok({"medicamentos": [], "pacientes": [], "medicos": [], "farmacias": []})
+    like = f"%{termo}%"
+    return resposta_ok(
+        {
+            "medicamentos": [
+                _medicamento_json(m)
+                for m in Medicamento.query.filter(Medicamento.nome.ilike(like)).limit(10).all()
+            ],
+            "pacientes": [
+                _paciente_json(p)
+                for p in Paciente.query.filter(Paciente.nome.ilike(like)).limit(10).all()
+            ],
+            "medicos": [
+                _medico_json(m)
+                for m in Medico.query.filter(Medico.nome.ilike(like)).limit(10).all()
+            ],
+            "farmacias": [
+                _farmacia_json(f)
+                for f in Farmacia.query.filter(Farmacia.nome_fantasia.ilike(like)).limit(10).all()
+            ],
+        }
+    )
+
+
+@api_v1_bp.route("/usuarios", methods=["GET"])
+@jwt_ou_sessao_required
+@admin_required
+def listar_usuarios():
+    query = Usuario.query.order_by(Usuario.nome)
+    return _envelope_paginado(query, _usuario_json, "usuarios")
+
+
+@api_v1_bp.route("/logs", methods=["GET"])
+@jwt_ou_sessao_required
+@admin_required
+def listar_logs():
+    def serializar(l):
+        return {
+            "id": l.id,
+            "acao": l.acao,
+            "detalhes": l.detalhes,
+            "usuario": l.usuario.nome if l.usuario else None,
+            "ip": l.ip,
+            "created_at": l.created_at.strftime("%d/%m/%Y %H:%M:%S") if l.created_at else None,
+        }
+
+    query = LogAtividade.query.order_by(LogAtividade.created_at.desc())
+    return _envelope_paginado(query, serializar, "logs")

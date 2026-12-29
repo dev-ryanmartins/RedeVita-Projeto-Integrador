@@ -1,7 +1,7 @@
 import os
 import sys
 import logging
-from flask import Flask, render_template, redirect, url_for
+from flask import Flask, render_template, redirect, url_for, request
 from flask_login import LoginManager
 from flask_mail import Mail
 from flask_wtf.csrf import CSRFProtect
@@ -34,6 +34,7 @@ from app.routes.pharmacy import pharmacy_bp
 from app.routes.perfil import perfil_bp
 from app.routes.busca import busca_bp
 from app.routes.api import api_bp
+from app.routes.api_v1 import api_v1_bp
 from app.routes.auth_api import auth_api_bp
 from app.routes.qrcode import qrcode_bp
 from app.routes.academico import academico_bp
@@ -291,6 +292,7 @@ def create_app(config_overrides=None):
     app.register_blueprint(perfil_bp)
     app.register_blueprint(busca_bp)
     app.register_blueprint(api_bp)
+    app.register_blueprint(api_v1_bp)
     app.register_blueprint(auth_api_bp)
     app.register_blueprint(qrcode_bp)
     app.register_blueprint(academico_bp)
@@ -328,6 +330,20 @@ def create_app(config_overrides=None):
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["X-XSS-Protection"] = "1; mode=block"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        return response
+
+    @app.after_request
+    def adicionar_cors_api(response):
+        if request.path.startswith("/api/"):
+            origin = request.headers.get("Origin")
+            if origin:
+                response.headers["Access-Control-Allow-Origin"] = origin
+                response.headers["Access-Control-Allow-Credentials"] = "true"
+                response.headers["Access-Control-Allow-Headers"] = (
+                    "Content-Type, Authorization, X-Requested-With, X-Correlation-ID"
+                )
+                response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+                response.headers["Vary"] = "Origin"
         return response
 
     @app.route("/")

@@ -5,9 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
-import '../../core/api_client.dart';
 import '../../core/offline/offline_queue.dart';
-import '../../core/providers.dart';
 import '../../core/realtime/realtime_providers.dart';
 import '../../core/theme.dart';
 import '../../shared/widgets/cards.dart';
@@ -72,7 +70,6 @@ class _TriagemPageState extends ConsumerState<TriagemPage> {
   final _obs = TextEditingController();
   String _tarja = 'Sem Tarja';
   bool _enviando = false;
-  Map<String, dynamic>? _ultimoResultado;
 
   static const _tarjas = ['Sem Tarja', 'Amarela', 'Vermelha', 'Portaria 344'];
 

@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.redevita" "\0"
-            VALUE "FileDescription", "redevita_mobile" "\0"
+            VALUE "FileDescription", "RedeVita" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "redevita_mobile" "\0"
+            VALUE "InternalName", "redevita" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.redevita. All rights reserved." "\0"
-            VALUE "OriginalFilename", "redevita_mobile.exe" "\0"
-            VALUE "ProductName", "redevita_mobile" "\0"
+            VALUE "OriginalFilename", "redevita.exe" "\0"
+            VALUE "ProductName", "RedeVita" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

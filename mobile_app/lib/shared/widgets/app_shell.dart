@@ -10,6 +10,7 @@ import '../../core/realtime/realtime_providers.dart';
 import '../../core/realtime/realtime_service.dart';
 import '../../core/responsive.dart';
 import '../../core/theme.dart';
+import 'brand_logo.dart';
 
 class NavItem {
   final String label;
@@ -191,29 +192,13 @@ class _Sidebar extends ConsumerWidget {
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 24, 20, 16),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [RedeVitaColors.primary, Color(0xFF0284C7)],
-                      ),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(Icons.medical_services, color: Colors.white, size: 20),
-                  ),
-                  const SizedBox(width: 12),
-                  const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('RedeVita',
-                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: RedeVitaColors.primary)),
-                      Text('Gestão de Medicamentos',
-                          style: TextStyle(fontSize: 10, color: RedeVitaColors.textMuted)),
-                    ],
-                  ),
+                  const RedeVitaLogo(iconHeight: 30, fontSize: 20),
+                  const SizedBox(height: 4),
+                  const Text('Gestão de Medicamentos',
+                      style: TextStyle(fontSize: 10, color: RedeVitaColors.textMuted)),
                 ],
               ),
             ),
@@ -413,21 +398,8 @@ class _MobileDrawer extends ConsumerWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
               child: Row(
-                children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [RedeVitaColors.primary, Color(0xFF0284C7)],
-                      ),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(Icons.medical_services, color: Colors.white, size: 20),
-                  ),
-                  const SizedBox(width: 12),
-                  const Text('RedeVita',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: RedeVitaColors.primary)),
+                children: const [
+                  RedeVitaLogo(iconHeight: 30, fontSize: 20),
                 ],
               ),
             ),

@@ -31,14 +31,16 @@ Sem build prévio, `/app/` retorna um JSON 404 amigável e o restante do sistema
 
 ## 3. Publicação externa (Vercel/Netlify)
 
-O `mobile_app/vercel.json` e `mobile_app/web/_redirects` já configuram o rewrite de SPA.
-Builde passando a URL da API:
+O `mobile_app/vercel.json` já traz o buildCommand completo (baixa o Flutter SDK estável, roda `pub get` e `flutter build web --release --base-href=/ --dart-define=API_BASE_URL=https://redevita-projeto-integrador-production.up.railway.app`) e o rewrite de SPA. `mobile_app/web/_redirects` cobre Netlify.
 
-```bash
-flutter build web --release --dart-define=API_BASE_URL=https://redevita-projeto-integrador-production.up.railway.app
-```
+Na Vercel: crie o projeto apontando para este repositório e configure **Root Directory = `mobile_app`**. O `API_BASE_URL` de produção já está embutido no buildCommand; para outro backend, ajuste o valor ali ou sobrescreva via variável de ambiente do projeto.
 
-Deploy na Vercel/Netlify apontando o diretório de publicação para `mobile_app/build/web`.
+Deploy na Netlify: publique o diretório `mobile_app/build/web` após rodar `flutter build web --release --base-href=/ --dart-define=API_BASE_URL=https://redevita-projeto-integrador-production.up.railway.app`.
+
+## Variáveis de ambiente
+
+- **Vercel** (opcional): nenhuma obrigatória — `API_BASE_URL` já vai no buildCommand. Para trocar o backend, edite o `--dart-define` em `vercel.json`.
+- **Railway** (backend): `CORS_ALLOWED_ORIGINS=https://seu-app.vercel.app` (domínios exatos separados por vírgula; cada preview da Vercel tem domínio próprio, liste os que usar). Sem a variável, o servidor reflete qualquer `Origin` — ok só em desenvolvimento.
 
 ## CORS
 

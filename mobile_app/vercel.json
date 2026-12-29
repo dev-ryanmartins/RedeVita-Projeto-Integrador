@@ -1,8 +1,17 @@
 {
-  "buildCommand": "flutter build web --release --base-href=/ --dart-define=API_BASE_URL=https://sua-api.up.railway.app",
+  "buildCommand": "export PATH=/tmp/flutter/bin:$PATH && (test -d /tmp/flutter || git clone --depth 1 -b stable https://github.com/flutter/flutter.git /tmp/flutter) && flutter config --no-analytics && flutter pub get && flutter build web --release --base-href=/ --dart-define=API_BASE_URL=https://redevita-projeto-integrador-production.up.railway.app",
   "outputDirectory": "build/web",
   "framework": null,
+  "installCommand": "echo 'Flutter SDK instalado no buildCommand'",
   "rewrites": [
     { "source": "/(.*)", "destination": "/index.html" }
+  ],
+  "headers": [
+    {
+      "source": "/assets/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    }
   ]
 }
